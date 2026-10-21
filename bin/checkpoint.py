@@ -187,17 +187,216 @@ GAP_BANNER = ("LEDGER GAP — the newest checkpoint did not carry the User Inten
               "`checkpoint.py repair --project <p>` splices them back into the file.")
 
 
-def render_read(ctx: Path, entries: list[str], n: int) -> str:
+# ------------------------------------------------------------------ intent note (delta mode)
+# A project whose folder holds `intent.md` is in DELTA MODE. The intent note is the
+# user's: approved statements of what they want, in their voice, with the source
+# quote as provenance. The checkpoint then carries only an `### Intent delta` — what
+# the user said since the last checkpoint that is not yet in the note — instead of
+# the whole ledger. A delta item is `- dN [YYYY-MM-DD] draft statement — source: "quote"`;
+# `write` assigns the dN ids. Once intent.md references dN the item is migrated and
+# the next write drops it. The ledger that grew to 416 items / 303k chars on rtlgen
+# (2026-10-20) is the reason this exists: intent that is never pruned cannot be read.
+INTENT_NOTE = "intent.md"
+DELTA_HEADING = "### Intent delta"
+_DELTA_RE = re.compile(r"(?im)^###\s+Intent\s+delta\b[^\n]*(?:\n|$)")
+_DELTA_ITEM_RE = re.compile(r"(?m)^-\s+(?=\S)")
+_DELTA_ID_RE = re.compile(r"^d(\d+)\b")
+_ID_REF_RE = re.compile(r"\bd(\d+)\b")
+DELTA_EMPTY = "- (none pending)"
+
+
+def intent_path(ctx: Path) -> Path:
+    return ctx.parent / INTENT_NOTE
+
+
+def delta_mode(ctx: Path) -> bool:
+    return intent_path(ctx).exists()
+
+
+def _section_body(entry: str, heading_re: re.Pattern) -> str:
+    m = heading_re.search(entry)
+    if not m:
+        return ""
+    rest = entry[m.end():]
+    nxt = re.search(r"(?m)^###\s", rest)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def delta_body(entry: str) -> str:
+    return _section_body(entry, _DELTA_RE)
+
+
+def delta_items(section: str) -> list[str]:
+    """Items of a delta section, each without its leading '- '. Continuation lines stay
+    attached to their item. The '(none pending)' placeholder is not an item."""
+    parts = _DELTA_ITEM_RE.split(section)
+    items = [p.strip() for p in parts[1:] if p.strip()]
+    return [i for i in items if not i.startswith("(none pending)")]
+
+
+def item_id(item: str) -> int | None:
+    m = _DELTA_ID_RE.match(item)
+    return int(m.group(1)) if m else None
+
+
+def referenced_ids(text: str) -> set[int]:
+    return {int(x) for x in _ID_REF_RE.findall(text)}
+
+
+def next_delta_id(entries: list[str], intent_text: str) -> int:
+    used = referenced_ids(intent_text)
+    for e in entries:
+        for it in delta_items(delta_body(e)):
+            i = item_id(it)
+            if i is not None:
+                used.add(i)
+    return max(used, default=0) + 1
+
+
+def item_text(item: str) -> str:
+    """The item without its dN id — what identity is compared on, so a retried write
+    (same body, ids not yet assigned) does not duplicate an item under a fresh id."""
+    return _DELTA_ID_RE.sub("", item, count=1).strip()
+
+
+def carry_delta(body: str, entries: list[str], intent_text: str) -> tuple[str, int, int]:
+    """Delta-mode carry: prior pending items (not yet referenced by intent.md) are kept
+    above the new ones; new items without an id get one. The delta section always
+    ends up ahead of every other `### ` section. -> (body, carried, dropped)."""
+    migrated = referenced_ids(intent_text)
+    prior: list[str] = []
+    for e in reversed(entries):
+        sec = delta_body(e)
+        if sec:
+            prior = delta_items(sec)
+            break
+    pending = [it for it in prior if item_id(it) not in migrated]
+    dropped = len(prior) - len(pending)
+
+    m = _DELTA_RE.search(body)
+    new_items = delta_items(_section_body(body, _DELTA_RE)) if m else []
+    if m:                                   # lift the section out; it is re-inserted first
+        rest = body[m.end():]
+        nxt = re.search(r"(?m)^###\s", rest)
+        body = body[:m.start()] + (rest[nxt.start():] if nxt else "")
+
+    nid = next_delta_id(entries, intent_text)
+    merged = list(pending)
+    seen = {item_text(it) for it in pending}
+    for it in new_items:
+        key = item_text(it)
+        if key in seen:
+            continue
+        seen.add(key)
+        if item_id(it) is None:
+            it = f"d{nid} {it}"
+            nid += 1
+        merged.append(it)
+    block_items = "\n".join(f"- {it}" for it in merged) if merged else DELTA_EMPTY
+    block = f"{DELTA_HEADING}\n{block_items}\n\n"
+
+    nxt = re.search(r"(?m)^###\s", body)
+    out = (body[:nxt.start()] + block + body[nxt.start():]) if nxt \
+        else body.rstrip() + "\n\n" + block.rstrip() + "\n"
+    return out, len(pending), dropped
+
+
+DELTA_NOTE = ("Intent: {path} is the user's intent note (`## What this is` is printed at "
+              "session start; `## Decided` / `## Open` are read when the task touches them). "
+              "`### Intent delta` below lists what the user said since, not yet in the note: "
+              "draft a statement in the user's voice, get their approval, then append it to "
+              "intent.md citing the dN. Never edit an existing line of intent.md.")
+
+# Legacy ledger budget: a `### User Intent` ledger beyond this many chars is cut to its
+# newest items on read. 60k chars is ~15k tokens — large, but it fits one tool result
+# instead of overflowing to a file the agent then reads back in three more calls.
+DEFAULT_BUDGET = 60_000
+_LEDGER_ITEM_RE = re.compile(r"(?m)^(?=\d+\.\s)")
+
+
+def ledger_items(ledger: str) -> list[str]:
+    """Numbered items only. Text ahead of the first `N.` line is the ledger's preamble;
+    `ledger_preamble` returns it."""
+    parts = [p.strip() for p in _LEDGER_ITEM_RE.split(ledger) if p.strip()]
+    return [p for p in parts if re.match(r"\d+\.\s", p)]
+
+
+def ledger_preamble(ledger: str) -> str:
+    m = re.search(r"(?m)^\d+\.\s", ledger)
+    return ledger[:m.start()].strip() if m else ledger.strip()
+
+
+def _cut_items(text: str, room: int) -> tuple[list[str], int]:
+    """Newest numbered items of `text` that fit in `room` chars. -> (kept, total)."""
+    items = ledger_items(text)
+    kept: list[str] = []
+    used = 0
+    for it in reversed(items):
+        if used + len(it) + 1 > max(room, 0):
+            break
+        kept.insert(0, it)
+        used += len(it) + 1
+    return kept, len(items)
+
+
+def budget_ledger(entry: str, room: int, project: str | None) -> str:
+    """Replace an oversized legacy ledger in `entry` with its newest items that fit in
+    `room` chars, plus a line saying what was cut and how to migrate."""
+    ledger = intent_body(entry)
+    if not ledger or len(ledger) <= room:
+        return entry
+    kept, n_items = _cut_items(ledger, room)
+    p = project or "<project>"
+    note = (f"(ledger: {n_items} items, {len(ledger):,} chars — the newest {len(kept)} shown; "
+            f"the ledger has outgrown the checkpoint. The full text is in the file; "
+            f"`checkpoint.py read --project {p} --ledger` prints it, and "
+            f"`checkpoint.py migrate --project {p}` drafts the intent note that replaces it.)")
+    m = _INTENT_RE.search(entry)
+    rest = entry[m.end():]
+    nxt = re.search(r"(?m)^###\s", rest)
+    tail = rest[nxt.start():] if nxt else ""
+    return entry[:m.end()] + note + "\n" + "\n".join(kept) + "\n\n" + tail
+
+
+def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUDGET) -> str:
     """The text both `checkpoint.py read` and the vault_checkpoint MCP tool return.
 
     One renderer, so a defence added here protects every reader. Appends the
     dropped ledger when the newest entry lost it — the default n=1 read is exactly
-    the case where a pointer-only ledger would otherwise pass unnoticed.
+    the case where a pointer-only ledger would otherwise pass unnoticed. In delta
+    mode it points at intent.md instead. An oversized legacy ledger is cut to the
+    budget rather than overflowing the tool result.
     """
-    picked = entries[-n:] if n > 0 else entries
-    out = [f"# {ctx}  ({len(picked)} of {len(entries)} checkpoints, newest last)\n",
-           f"\n\n{SEP}\n\n".join(picked)]
-    gap = ledger_gap(entries)
+    picked = list(entries[-n:] if n > 0 else entries)
+    delta = delta_mode(ctx)
+    head = []
+    if delta:
+        head.append(DELTA_NOTE.format(path=intent_path(ctx)) + "\n")
+    head.append(f"# {ctx}  ({len(picked)} of {len(entries)} checkpoints, newest last)\n")
+    gap = "" if delta else ledger_gap(entries)
+    if budget and sum(len(e) for e in picked) + len(gap) > budget:
+        # Older picked entries carry ledgers the newest one supersedes: drop those first.
+        for i in range(len(picked) - 1):
+            lg = intent_body(picked[i])
+            if lg:
+                m = _INTENT_RE.search(picked[i])
+                rest = picked[i][m.end():]
+                nxt = re.search(r"(?m)^###\s", rest)
+                picked[i] = (picked[i][:m.end()] + "(ledger omitted: superseded by the newest entry's)\n\n"
+                             + (rest[nxt.start():] if nxt else ""))
+        rest = sum(len(e) for e in picked[:-1])
+        newest = picked[-1]
+        room = budget - rest - (len(newest) - len(intent_body(newest))) - 600
+        if gap:
+            gap_room = min(len(gap), room // 2)
+            kept, n_items = _cut_items(gap, gap_room)
+            if len(kept) < n_items:
+                gap = (f"(recovered ledger: {n_items} items, {len(gap):,} chars — the newest "
+                       f"{len(kept)} shown; `checkpoint.py repair --project {project_of(ctx) or '<project>'}` "
+                       f"splices the full ledger back, `read --ledger` prints it.)\n" + "\n".join(kept))
+            room -= len(gap) + 200
+        picked[-1] = budget_ledger(newest, room, project_of(ctx))
+    out = head + [f"\n\n{SEP}\n\n".join(picked)]
     if gap:
         out.append(f"\n\n{'=' * 8} {GAP_BANNER}\n\n{INTENT_HEADING} (recovered)\n{gap}")
     return "\n".join(out)
@@ -207,13 +406,14 @@ def render_read(ctx: Path, entries: list[str], n: int) -> str:
 _HEADER_RE = re.compile(r"^##\s*Checkpoint\b")
 
 
-def repair_document(text: str) -> tuple[str, list[str]]:
+def repair_document(text: str, delta: bool = False) -> tuple[str, list[str]]:
     """Make a hand-edited working-context parse and carry the way `write` would.
 
     Two defects, both from appending to the file instead of piping to `write`:
       * a `## Checkpoint` header with no `---CHECKPOINT---` line above it — the
         parser folds it into the previous record under a stale title;
-      * a newest entry whose ledger dropped items the earlier entries hold.
+      * a newest entry whose ledger dropped items the earlier entries hold
+        (legacy mode only; in delta mode intent.md is the record).
     Returns (repaired_text, notes); notes is empty when nothing needed doing.
     """
     notes: list[str] = []
@@ -234,7 +434,7 @@ def repair_document(text: str) -> tuple[str, list[str]]:
 
     preamble, entries = split_document(text)
     if entries:
-        gap = ledger_gap(entries)
+        gap = "" if delta else ledger_gap(entries)
         if gap:
             newest = entries[-1]
             m = _INTENT_RE.search(newest)
@@ -410,7 +610,15 @@ def cmd_write(args) -> int:
         body = (f"## Checkpoint — {date.today().isoformat()} "
                 f"{time.strftime('%H:%M')}\n\n{body}")
 
-    if not getattr(args, "no_carry", False):
+    if delta_mode(ctx):
+        intent_text = intent_path(ctx).read_text(encoding="utf-8")
+        body, carried_n, dropped_n = carry_delta(body, entries, intent_text)
+        print(f"delta mode ({intent_path(ctx).name}): {carried_n} pending item(s) carried"
+              + (f", {dropped_n} migrated into intent.md and dropped" if dropped_n else ""))
+        if _INTENT_RE.search(body):
+            print("note: `### User Intent` is the legacy ledger and is not carried in delta "
+                  "mode; new intent belongs under `### Intent delta`.")
+    elif not getattr(args, "no_carry", False):
         carried = carry_intent(body, entries)
         if carried != body:
             print("intent ledger carried forward from the previous checkpoint")
@@ -445,8 +653,71 @@ def cmd_read(args) -> int:
         for e in picked:
             print(entry_header(e))
         return 0
+    if getattr(args, "ledger", False):
+        print(intent_body(entries[-1]) or "(no User Intent ledger in the newest checkpoint)")
+        return 0
 
-    print(render_read(ctx, entries, args.n))
+    print(render_read(ctx, entries, args.n, budget=getattr(args, "budget", DEFAULT_BUDGET)))
+    return 0
+
+
+MIGRATE_HEADER = """---
+date: {today}
+tags: [agent_util, intent, migration]
+type: log
+status: active
+project: {project}
+---
+
+# {project} — intent note draft from the checkpoint ledger ({today})
+
+Mechanical extract of the `### User Intent` ledger in the newest checkpoint: {count} items.
+Every quote is verbatim. The agent fills `statement` (one or two sentences in the user's
+voice, present tense, what they want — not a paraphrase of the chat), `tag` (decided | open
+| retired, with "superseded by <item>" for retired) and `topic`; the USER reviews, edits and
+approves. Only then is `projects/{project}/intent.md` written, citing `(ledger N)` on each
+entry as provenance. Until the note exists the project stays in ledger mode.
+
+Related: [[{project}/working-context]], [[2026-10-20-stack-usage-audit]].
+
+"""
+
+
+def cmd_migrate(args) -> int:
+    """Draft the intent note from a legacy ledger. Writes a review draft to inbox/;
+    never writes intent.md itself — that needs the user's approval of each statement."""
+    vault = vault_root()
+    ctx = context_path(vault, args.project)
+    if not ctx.exists():
+        print(f"checkpoint: no working context at {ctx}", file=sys.stderr)
+        return 1
+    if delta_mode(ctx) and not args.force:
+        print(f"checkpoint: {intent_path(ctx)} already exists; the project is in delta mode "
+              f"(--force to draft anyway)", file=sys.stderr)
+        return 1
+    _, entries = split_document(ctx.read_text(encoding="utf-8"))
+    ledger = intent_body(entries[-1]) if entries else ""
+    if not ledger:
+        print("checkpoint: the newest checkpoint has no `### User Intent` ledger", file=sys.stderr)
+        return 1
+    items = ledger_items(ledger)
+    today = date.today().isoformat()
+    name = args.project or "agent"
+    out = Path(args.out) if args.out else vault / "inbox" / f"{today}-{name}-intent-draft.md"
+    blocks = [MIGRATE_HEADER.format(today=today, project=name, count=len(items))]
+    pre = ledger_preamble(ledger)
+    if pre:
+        blocks.append("### preamble of the ledger (not an item)\n"
+                      + "\n".join("> " + ln.strip() for ln in pre.splitlines()) + "\n")
+    for it in items:
+        m = re.match(r"(\d+)\.\s*(?:\[([^\]]*)\]\s*)?(.*)", it, re.S)
+        num, when, text = (m.group(1), m.group(2) or "", m.group(3)) if m else ("?", "", it)
+        quoted = "\n".join("> " + ln.strip() for ln in text.strip().splitlines())
+        blocks.append(f"### ledger {num}" + (f" [{when}]" if when else "") + "\n"
+                      f"{quoted}\n- statement: \n- tag: \n- topic: \n")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(out, "\n".join(blocks))
+    print(f"intent draft written: {out}  ({len(items)} ledger items, {len(ledger):,} chars)")
     return 0
 
 
@@ -488,7 +759,7 @@ def cmd_repair(args) -> int:
     if not ctx.exists():
         return 0
     text = ctx.read_text(encoding="utf-8")
-    fixed, notes = repair_document(text)
+    fixed, notes = repair_document(text, delta=delta_mode(ctx))
     preamble, entries = split_document(fixed)
 
     if entries and not args.no_timeline:
@@ -529,7 +800,18 @@ def main() -> int:
     r.add_argument("--project")
     r.add_argument("-n", type=int, default=1, help="how many, newest last (0 = all)")
     r.add_argument("--headers", action="store_true", help="headers only, one per line")
+    r.add_argument("--ledger", action="store_true",
+                   help="print the newest checkpoint's full legacy User Intent ledger only")
+    r.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
+                   help=f"chars; an oversized legacy ledger is cut to fit (default {DEFAULT_BUDGET}, 0 = no cut)")
     r.set_defaults(fn=cmd_read)
+
+    mg = sub.add_parser("migrate", help="draft projects/<p>/intent.md from the legacy ledger "
+                        "(writes a review draft to inbox/, never intent.md itself)")
+    mg.add_argument("--project")
+    mg.add_argument("--out", help="draft path (default inbox/<date>-<project>-intent-draft.md)")
+    mg.add_argument("--force", action="store_true", help="draft even if intent.md exists")
+    mg.set_defaults(fn=cmd_migrate)
 
     l = sub.add_parser("list", help="one line per checkpoint across all projects")
     l.set_defaults(fn=cmd_list)

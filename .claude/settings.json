@@ -111,6 +111,41 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.agent-configs/hooks/guard-intent.sh",
+            "timeout": 5,
+            "statusMessage": "Checking intent note write..."
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.agent-configs/hooks/guard-intent.sh",
+            "timeout": 5,
+            "statusMessage": "Checking intent note write..."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.agent-configs/hooks/guard-intent.sh",
+            "timeout": 5,
+            "statusMessage": "Checking intent note write..."
+          }
+        ]
+      }
     ]
   }
 }

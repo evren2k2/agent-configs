@@ -9,7 +9,7 @@ Everything here is installed by one command and kept in sync with the repo by sy
 | Piece | What it does | Where |
 |---|---|---|
 | **Vault memory** | Six MCP tools (`vault_find`, `vault_semantic_search`, `vault_project`, `vault_show`, `vault_links`, `vault_checkpoint`) over `~/obsidian_notes`, served to both agents by one `vault-mcp` server. | `bin/vault-mcp.py`, `bin/vault.py` |
-| **Checkpoints** | A per-project circular buffer of "briefings for the next agent" with a verbatim **User Intent ledger** carried forward on every write; a reader that flags a dropped ledger; a hook that repairs hand-edited files. | `bin/checkpoint.py`, `.claude/skills/checkpoint/` |
+| **Intent note + checkpoints** | `projects/<p>/intent.md` is **your** file: approved statements of what you want, in your voice, append-only for agents (a hook refuses edits). Checkpoints are a per-project circular buffer of "briefings for the next agent" carrying only the **intent delta** since the last one; a reader that budgets its own size; a `migrate` command that drafts the intent note from a legacy ledger. | `bin/checkpoint.py`, `hooks/guard-intent.sh`, `.claude/skills/checkpoint/` |
 | **Dispositions** | A capped queue of "how to work" rules learned from your corrections, scoped **per project** by default, promoted into always-loaded files only after recurring and only with your approval. | `bin/instincts.py`, `~/obsidian_notes/agent/instincts.yaml` |
 | **Rules & skills** | Behavioral guidelines, vault rules, and task skills (`checkpoint`, `obsidian-notes`, `obsidian-audit`, `project-archaeology`, `compose-docs`, `architect-interview`, `paper-outline`, `paper-draft`, `isscc-figure`, `santa-method`, `graphify`). Mirrored for both agents; a test fails if they drift. | `.claude/`, `.antigravity/plugins/` |
 | **Hooks** | Session start (project + working mode + checkpoint pointer), vault-write validation, checkpoint repair, pre-compact snapshot, end-of-turn knowledge/disposition check. | `hooks/` |
@@ -77,6 +77,14 @@ EOF
 ```
 
 That one call carries the ledger, inserts the record separator, trims to the last five, and appends a digest to the project's append-only `timeline.md`. Never let the agent append to `working-context.md` by hand: an entry written that way lost the ledger in a real session, and the next session acted without your instructions. Two defences now cover that path: `vault_checkpoint` prints a **LEDGER GAP** banner with the dropped items when the newest entry did not carry them, and a hook on the shell tool runs `checkpoint.py repair` whenever a command touches a `working-context.md`.
+
+### Your intent has its own file
+
+> *"Intent entries are clean statements of what I want, not pasted chat. The agent drafts the statement from what I said; I approve or edit the wording before it lands."*
+
+The verbatim ledger did its job (nothing was ever lost again) and then grew without end: on one project it reached 416 items and 303k characters, which every session read in three chunks before doing anything. The fix is a file that is yours: `projects/<p>/intent.md`, with `## What this is` (printed by the session hook every time), `## Decided`, `## Open` and `## Retired`. Each entry is a statement in your voice that you approved, with your original words beside it as the source. Agents may append an approved statement and never edit a line; `hooks/guard-intent.sh` refuses any other write. Once the note exists the project is in **delta mode**: a checkpoint's `### Intent delta` holds only what you said since the last one, each item gets a `dN` id, and an item is dropped the moment the note cites it. A conflict between what you ask now and a Decided item is raised as a question, never held against you.
+
+To migrate an existing project: `python3 ~/.agent-configs/bin/checkpoint.py migrate --project <p>` writes a review draft to `inbox/` with every ledger item quoted verbatim and blank `statement` / `tag` / `topic` fields; the agent fills the drafts, you prune and approve, the agent writes the note, and the next checkpoint switches modes. Until then `vault_checkpoint` cuts an oversized ledger to its newest items that fit one tool result and says what it cut.
 
 ### When you correct the agent, the correction is kept
 

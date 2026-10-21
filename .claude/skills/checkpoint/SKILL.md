@@ -27,29 +27,39 @@ re-derived from the repo; intent cannot be re-derived from anything.
 - You're about to pivot to a different task
 - Before the user runs `/compact`
 
-## The intent ledger is the point
+## Intent: the note is the record, the checkpoint carries the delta
 
-`### User Intent` is a numbered, chronological, **verbatim** record of everything the
-user has specified this project — not a summary of it. It is append-only and it is
-**carried forward into every checkpoint**, so the newest checkpoint is always
-self-sufficient. `checkpoint.py write` copies the previous ledger in automatically
-when your new body doesn't include one; you only ever have to write the *new* items.
+A project whose folder holds `intent.md` is in **delta mode**. The intent note is the
+user's: statements of what they want, in their voice, each approved by them, with the
+source quote as provenance. Agents append approved statements and never edit a line
+(`hooks/guard-intent.sh` refuses anything else). The session hook prints its
+`## What this is`; `## Decided` and `## Open` are read when the task touches them.
 
-What goes in it:
+In delta mode the checkpoint carries **`### Intent delta`** instead of a ledger: only
+what the user said since the last checkpoint that is not yet in the note. One item per
+thing they specified, clarified, corrected or rejected:
 
-- The original ask, quoted.
-- Every clarification, constraint, and correction — in the user's words, not yours.
-  *"far too dense"*, *"takes way longer than I expected and longer than you claimed"*
-  are the load-bearing kind. Paraphrasing them into "user requested a more compact
-  table" destroys the signal.
-- Every binding definition the user supplied, marked as binding.
-- Every approach the user rejected, and their stated reason.
-- Preferences about how the work is done (what to commit, what not to touch, style).
-- For each item: what it changed. An instruction whose consequence isn't recorded
-  gets re-litigated by the next agent.
+```
+- [YYYY-MM-DD] <draft statement in the user's voice, present tense> — source: "<their words, ≤ 200 chars>"
+```
 
-Write them as the user said them. Where you must compress, compress your own words
-and keep theirs. If you are unsure whether something belongs, it belongs.
+`checkpoint.py write` assigns each new item a `dN` id, carries the pending ones forward,
+and drops an item as soon as `intent.md` cites its `dN`. The draft statement is not the
+chat quote reworded into a bullet: it is what they want, written as they would write it
+("I want the suite budgeted so one test cannot hold it"), with their words kept beside
+it as the source. Before it lands in the note the user approves or edits the wording.
+If a delta item has been pending for more than a session, ask.
+
+A conflict between what the user asks now and a Decided item is a **question** ("earlier
+you decided X; this changes it — confirm?"), never an objection or a ruling held against
+them. The plan, its milestones and the note itself are theirs to revise at any time.
+
+**Legacy ledger mode** (no `intent.md` yet): `### User Intent` is the numbered, verbatim,
+carried-forward ledger, and every clarification, constraint, correction, rejected approach
+and binding definition goes in it in the user's words. Once it is large,
+`vault_checkpoint` cuts it to the newest items that fit the read budget and says so;
+`checkpoint.py migrate --project <p>` drafts the intent note from it (to `inbox/`, for the
+user's review), and writing the approved note switches the project to delta mode.
 
 ## Writing — one call, not four
 
@@ -62,9 +72,10 @@ cat <<'EOF' | python3 ~/.agent-configs/bin/checkpoint.py write --project <projec
 
 **CWD:** /path/to/working/directory
 
-### User Intent
-New items only — the previous ledger is carried forward automatically. Number them
-continuing from the last one. Quote the user. Note what each item changed.
+### Intent delta
+Delta mode: one `- [date] statement — source: "quote"` per new thing the user said;
+ids and carry-forward are automatic. (Legacy mode: `### User Intent`, numbered,
+verbatim, new items only — the previous ledger is carried forward automatically.)
 
 ### Current Goal
 What the ledger adds up to right now. One short paragraph. If the goal has drifted
@@ -83,11 +94,14 @@ Approaches tried or proposed and abandoned, with the reason and who killed them.
 This is what stops the next agent from cheerfully re-proposing a dead end.
 
 ### Rebuild List
-The ordered recipe for re-learning this context. For each item say what it gives you:
+The ordered recipe for re-learning this context, scoped to the CURRENT task — never
+"read all linked files". For each item say what it gives you and which part to read:
 - `vault_checkpoint(project=<p>)` — this entry
-- vault notes by key, most load-bearing first
+- the intent note sections the task touches (`## Decided` items by number, `## Open`)
+- vault notes by key, most load-bearing first, with the section or line range
 - source files to read, with what to look for in each
 - commands to run to see current state (test suite, git log, a query)
+- docs for running things (scripts, campaigns) the next step needs
 - what NOT to redo, because it's already settled above
 
 ### Open / Blocked

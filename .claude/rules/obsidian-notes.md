@@ -40,9 +40,10 @@ Six native MCP tools are registered and pre-approved. You MUST use one before `R
 
 **Workflow — bootstrap project context:**
 1. `vault_project(name=<project>)` → compact listing of all notes with status/type
-2. **Read the intent set** — the `decisions/` notes (direction: goals, scope calls, and the givens you are not free to change), plus `vocabulary.md` if the listing shows one. Small by design, and what stops you acting plausibly instead of correctly. See *Knowledge Classes* below.
-3. `vault_checkpoint(project=<project>)` if you need where the last session left off
-4. Then pull from the detail set **only** as the task demands, per the tiers above — Tier 1 for anything under ~8 KB, Tier 2 for the big ones. Never bulk-read `implementation/`. Whole projects are readable at these sizes: only `rtlgen` (~224k tok) and `kahin-v1-internal` (~100k tok) need Tier 3; the other five are ≤39k tok in total.
+2. **Read the intent set** — `intent.md` if it exists (the hook printed `## What this is`; read `## Decided` / `## Open` for the sections the task touches, not whole), the `decisions/` notes (direction: goals, scope calls, and the givens you are not free to change), plus `vocabulary.md` if the listing shows one. Small by design, and what stops you acting plausibly instead of correctly. See *Knowledge Classes* below.
+3. `vault_checkpoint(project=<project>)` if you need where the last session left off — then follow its Rebuild List for the current task, not every file it names
+4. **A question about why or whether something was decided gets a vault lookup before the answer** — `vault_semantic_search` unscoped first (the record may be in `agent/` or another project), then the note it names. Answering a decision question from memory is the failure mode measured on 2026-10-20 (12 of 16 such questions).
+5. Then pull from the detail set **only** as the task demands, per the tiers above — Tier 1 for anything under ~8 KB, Tier 2 for the big ones. Never bulk-read `implementation/`. Whole projects are readable at these sizes: only `rtlgen` (~224k tok) and `kahin-v1-internal` (~100k tok) need Tier 3; the other five are ≤39k tok in total.
 
 ## Write Policy (classify BEFORE writing)
 The class of a note decides who authorizes it:
@@ -76,6 +77,7 @@ Small, stable, and the difference between an agent acting correctly and acting p
 
 | Class | Answers | Lives in |
 |---|---|---|
+| **Intent** | what the user wants, in their own approved words: `## What this is` (loaded every session), `## Decided`, `## Open`, `## Retired`. **The user's file.** Agents append an approved statement with its source quote and the checkpoint `dN`; they never edit, reorder or delete a line (`hooks/guard-intent.sh` refuses it). Draft the statement in the user's voice, ask, then append. | `projects/<p>/intent.md` |
 | **Direction** | what we are doing, what we chose to leave out, and what we are not free to change | `projects/<p>/decisions/` |
 | **Vocabulary** | what this project's terms mean *here* | `projects/<p>/vocabulary.md` (optional) |
 | **Working mode** | how this project is run: the agent's role, tools on/off, how decisions are made — promoted project-scoped dispositions; printed by the SessionStart hook and binding over generic hook lines | `projects/<p>/decisions/working-mode.md` (written by `instincts.py promote`, never by hand) |

@@ -62,6 +62,16 @@ if [ -n "$MATCHED_PROJECT" ]; then
         echo "WORKING MODE — binding for $MATCHED_PROJECT (projects/$MATCHED_PROJECT/decisions/working-mode.md; overrides generic hook lines below):"
         grep '^- ' "$WM" | head -25
     fi
+    # The user's intent note: approved statements of what they want, in their voice.
+    # Only `## What this is` is printed; Decided / Open are read when the task touches
+    # them. Agents may append an approved statement and never edit an existing line
+    # (hooks/guard-intent.sh refuses anything else).
+    IN="$VAULT/projects/$MATCHED_PROJECT/intent.md"
+    if [ -f "$IN" ]; then
+        echo "INTENT — projects/$MATCHED_PROJECT/intent.md is the user's intent note (append-only for agents):"
+        awk '/^## What this is/{f=1;next} /^## /{f=0} f' "$IN" | sed '/^[[:space:]]*$/d' | head -12
+        echo "  Decided / Open: read the sections the task touches (vault_semantic_search finds them). New intent this session: draft the statement in the user's voice, get their approval, then append it citing the dN from the checkpoint's Intent delta."
+    fi
 else
     echo "Action: Use vault_find or vault_project to locate project context."
 fi

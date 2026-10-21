@@ -439,3 +439,147 @@ class RepairTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+INTENT_NOTE = textwrap.dedent("""\
+    ---
+    date: 2026-10-20
+    tags: [intent]
+    type: intent
+    status: active
+    project: demo
+    owner: user
+    ---
+
+    # demo — Intent
+
+    ## What this is
+    A demo project.
+
+    ## Decided
+
+    ## Open
+
+    ## Retired
+    """)
+
+
+class DeltaModeTests(VaultTempCase):
+    """With projects/<p>/intent.md present the checkpoint carries only pending delta items."""
+
+    def intent(self, extra: str = ""):
+        (self.vault / "projects" / "demo" / "intent.md").write_text(INTENT_NOTE + extra, encoding="utf-8")
+
+    def newest(self) -> str:
+        return cp.split_document(self.ctx.read_text(encoding="utf-8"))[1][-1]
+
+    def test_new_items_get_ids_and_the_legacy_ledger_is_not_carried(self):
+        self.write('## C1\n\n### User Intent\n1. "old"\n\n### Current Goal\nx\n')
+        self.intent()
+        self.write('## C2\n\n### Intent delta\n- [2026-10-20] I want it fast — source: "fast pls"\n\n### Current Goal\ny\n')
+        n = self.newest()
+        self.assertIn('- d1 [2026-10-20] I want it fast', n)
+        self.assertNotIn('"old"', n)
+
+    def test_pending_items_carry_until_intent_md_cites_them(self):
+        self.intent()
+        self.write('## C1\n\n### Intent delta\n- [10-20] A\n\n### Current Goal\nx\n')
+        self.write('## C2\n\n### Intent delta\n- [10-21] B\n\n### Current Goal\nx\n')
+        n = self.newest()
+        self.assertIn('- d1 [10-20] A', n)
+        self.assertIn('- d2 [10-21] B', n)
+        self.assertLess(n.index('d1 '), n.index('d2 '))
+        self.intent("- i1 [2026-10-21] I want A. (d1)\n")
+        self.write('## C3\n\n### Current Goal\nx\n')
+        n = self.newest()
+        self.assertNotIn('d1 [10-20] A', n)
+        self.assertIn('- d2 [10-21] B', n)
+
+    def test_body_without_a_delta_section_gets_the_placeholder(self):
+        self.intent()
+        self.write('## C1\n\n### Current Goal\nx\n')
+        n = self.newest()
+        self.assertIn(cp.DELTA_HEADING, n)
+        self.assertIn(cp.DELTA_EMPTY, n)
+        self.assertLess(n.index(cp.DELTA_HEADING), n.index("### Current Goal"))
+
+    def test_render_read_points_at_intent_and_skips_the_gap_banner(self):
+        self.write('## C1\n\n### User Intent\n1. "old"\n\n### Current Goal\nx\n')
+        self.intent()
+        self.write('## C2\n\n### Current Goal\ny\n')
+        _, entries = cp.split_document(self.ctx.read_text(encoding="utf-8"))
+        out = cp.render_read(self.ctx, entries, 1)
+        self.assertIn("intent.md", out)
+        self.assertNotIn("LEDGER GAP", out)
+
+    def test_repair_does_not_resurrect_the_legacy_ledger_in_delta_mode(self):
+        self.write('## C1\n\n### User Intent\n1. "old"\n\n### Current Goal\nx\n')
+        self.intent()
+        self.write('## C2\n\n### Current Goal\ny\n')
+        fixed, notes = cp.repair_document(self.ctx.read_text(encoding="utf-8"), delta=True)
+        self.assertEqual(notes, [])
+        self.assertNotIn('"old"', cp.split_document(fixed)[1][-1])
+
+
+class ReadBudgetTests(VaultTempCase):
+    """An oversized legacy ledger is cut to its newest items instead of overflowing."""
+
+    def big_entry(self, n_items: int = 40, size: int = 2000) -> str:
+        items = "\n".join(f"{i}. [10-{i:02d}] item {i} " + ("x" * size) for i in range(1, n_items + 1))
+        return f"## Checkpoint — 2026-10-20 10:00 (big)\n\n### User Intent\n{items}\n\n### Current Goal\nthe goal\n\n### Rebuild List\n- read this\n"
+
+    def test_small_ledger_is_untouched(self):
+        e = self.big_entry(3, 10)
+        out = cp.render_read(self.ctx, [e], 1, budget=60_000)
+        self.assertIn("1. [10-01] item 1", out)
+        self.assertNotIn("has outgrown", out)
+
+    def test_oversized_ledger_keeps_the_newest_items_and_the_other_sections(self):
+        e = self.big_entry(40, 2000)
+        out = cp.render_read(self.ctx, [e], 1, budget=30_000)
+        self.assertIn("(ledger: 40 items", out)
+        self.assertIn("item 40 ", out)
+        self.assertNotIn("item 1 ", out)
+        self.assertIn("### Current Goal\nthe goal", out)
+        self.assertIn("### Rebuild List", out)
+        self.assertIn("checkpoint.py migrate --project demo", out)
+        self.assertLess(len(out), 32_000)
+
+    def test_budget_zero_disables_the_cut(self):
+        e = self.big_entry(40, 2000)
+        out = cp.render_read(self.ctx, [e], 1, budget=0)
+        self.assertIn("item 1 ", out)
+
+
+class MigrateTests(VaultTempCase):
+    def migrate(self, force: bool = False, out: str | None = None) -> int:
+        class A:
+            project = "demo"
+        A.force, A.out = force, out
+        from io import StringIO
+        prev_out, sys.stdout = sys.stdout, StringIO()
+        prev_err, sys.stderr = sys.stderr, StringIO()
+        try:
+            return cp.cmd_migrate(A)
+        finally:
+            sys.stdout, sys.stderr = prev_out, prev_err
+
+    def test_draft_has_one_block_per_ledger_item_with_verbatim_quotes(self):
+        self.write('## C1\n\n### User Intent\n1. [09-13] "make it fast"\n   and keep it simple\n2. "and correct"\n\n### Current Goal\nx\n')
+        self.assertEqual(self.migrate(), 0)
+        drafts = list((self.vault / "inbox").glob("*-demo-intent-draft.md"))
+        self.assertEqual(len(drafts), 1)
+        text = drafts[0].read_text(encoding="utf-8")
+        self.assertIn("### ledger 1 [09-13]", text)
+        self.assertIn('> "make it fast"', text)
+        self.assertIn("> and keep it simple", text)
+        self.assertIn("### ledger 2", text)
+        self.assertEqual(text.count("- statement: "), 2)
+        self.assertTrue(text.startswith("---\n"))
+        self.assertIn("[[", text)
+
+    def test_refuses_in_delta_mode_unless_forced(self):
+        self.write('## C1\n\n### User Intent\n1. "a"\n\n### Current Goal\nx\n')
+        (self.vault / "projects" / "demo" / "intent.md").write_text(INTENT_NOTE, encoding="utf-8")
+        self.assertEqual(self.migrate(), 1)
+        self.assertEqual(self.migrate(force=True), 0)

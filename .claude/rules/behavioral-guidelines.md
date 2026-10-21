@@ -61,3 +61,14 @@ For multi-step tasks, state a brief plan with per-step verify checks:
 3. [Step] → verify: [check]
 ```
 Strong success criteria let you loop independently; weak criteria ("make it work") require constant clarification.
+
+## 5. Referencing Work the User Is Not Looking At
+
+**Never cite a workplan step, lane, or tracker item by its label alone (D3, A1, "the r2 lane").**
+
+The user is not looking at the workplan. Set the context first, in words: what the step was meant to fix, what appeared, and what it interacts with. Then, if useful, the label.
+
+- Wrong: "D3 failed again because of A1."
+- Right: "The step that was meant to make the certificate key ignore docs-only commits failed again: the per-block key still includes the harness digest, so the unchanged blocks re-keyed (D3, interacting with A1)."
+
+This applies to every status update, every escalation, and every question put to the user, especially when several steps run in parallel.
