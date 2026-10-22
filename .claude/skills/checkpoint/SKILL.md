@@ -30,25 +30,52 @@ re-derived from the repo; intent cannot be re-derived from anything.
 ## Intent: the note is the record, the checkpoint carries the delta
 
 A project whose folder holds `intent.md` is in **delta mode**. The intent note is the
-user's: statements of what they want, in their voice, each approved by them, with the
-source quote as provenance. Agents append approved statements and never edit a line
-(`hooks/guard-intent.sh` refuses anything else). The session hook prints its
-`## What this is`; `## Decided` and `## Open` are read when the task touches them.
+user's: statements of what they want, in their voice, each approved by them. Agents append
+approved statements and never edit a line (`hooks/guard-intent.sh` refuses anything else;
+reordering or rewording is the user's, by hand). The session hook prints its `## What this
+is`; `## Decided` and `## Open` are read when the task touches them.
+
+**The shape of the note** (settled with the user on the first migration, rtlgen 2026-10-21):
+
+- `## What this is` is factual and third person, with no first person and no "where we are
+  today": the proposition, what the abstraction or system gives, what the work shows, and
+  pointers to the direction files. Where the work stands belongs to the checkpoint.
+- `## Decided` is grouped into **topical sections**, each statement numbered by a section
+  letter (`a1`, `b3`, `h12`). Order inside a section is logical, not chronological; moving
+  and renumbering within a section is expected and fine, which is why the letter keeps a
+  change local. Statements say what is wanted and why; caveats, work items and
+  instructions to the agent go to working-mode, the tracker or the checkpoint instead.
+- A statement **summarises and cites** its provenance: `(ledger 76, 1)`, `(dictation §2)`,
+  `(d14)`. **No inline quotes in the note** — the quotes live in the project's quote record,
+  `projects/<p>/archive/intent-provenance.md` (the migrated ledger, the user's dictations,
+  and every delta item once it is absorbed). First person is welcome where the user is
+  uncertain ("I expect", "I think"); it is theirs.
+- **Never a workplan id** (`C8`, `D1`, `exp5`): name the thing. Statement ids are
+  cross-references inside the file; when an item is raised with the user it is described
+  in words, never cited by id (behavioral-guidelines §5).
+- `## Open` lists the questions the user still owes, each described and pointing at the
+  statements it touches; `## Retired` names what superseded each retired direction.
 
 In delta mode the checkpoint carries **`### Intent delta`** instead of a ledger: only
 what the user said since the last checkpoint that is not yet in the note. One item per
-thing they specified, clarified, corrected or rejected:
+thing they specified, clarified, corrected or rejected, **if it passes the durability
+test**: it reads as a present-tense standing want ("I want the suite budgeted so one test
+cannot hold it"), not as a record of what happened ("I approved the probe"). A yes/no on
+the current plan, an operational ask (launch, wrap up, checkpoint, keep-alive) or a rule
+about how to work is not intent: the first two go to Key Decisions or Progress, the third
+to the `instincts.py` queue. The ledger grew to 427 items because it had no such test.
 
 ```
 - [YYYY-MM-DD] <draft statement in the user's voice, present tense> — source: "<their words, ≤ 200 chars>"
 ```
 
 `checkpoint.py write` assigns each new item a `dN` id, carries the pending ones forward,
-and drops an item as soon as `intent.md` cites its `dN`. The draft statement is not the
-chat quote reworded into a bullet: it is what they want, written as they would write it
-("I want the suite budgeted so one test cannot hold it"), with their words kept beside
-it as the source. Before it lands in the note the user approves or edits the wording.
-If a delta item has been pending for more than a session, ask.
+and drops an item as soon as `intent.md` cites its `dN`. Before it lands in the note the
+user approves or edits the wording; the agent then appends the statement to its section
+citing `(dN)` **and** appends the delta line verbatim to the quote record, so the quote
+survives the checkpoint buffer. If a delta item has been pending for more than a session,
+ask. A longer stream of thought from the user is stored verbatim in the quote record as a
+numbered section and cited as `(dictation §n)`.
 
 A conflict between what the user asks now and a Decided item is a **question** ("earlier
 you decided X; this changes it — confirm?"), never an objection or a ruling held against
@@ -57,9 +84,15 @@ them. The plan, its milestones and the note itself are theirs to revise at any t
 **Legacy ledger mode** (no `intent.md` yet): `### User Intent` is the numbered, verbatim,
 carried-forward ledger, and every clarification, constraint, correction, rejected approach
 and binding definition goes in it in the user's words. Once it is large,
-`vault_checkpoint` cuts it to the newest items that fit the read budget and says so;
-`checkpoint.py migrate --project <p>` drafts the intent note from it (to `inbox/`, for the
-user's review), and writing the approved note switches the project to delta mode.
+`vault_checkpoint` cuts it to the newest items that fit the read budget and says so.
+**Migration**: `checkpoint.py migrate --project <p>` writes the per-item draft to `inbox/`;
+that draft is the **audit trail**, not what the user reads. The agent reads the whole
+ledger, writes a **consolidated proposal** in the shape above (one file, ready to become
+`intent.md`), the user edits it in place in Obsidian and dictates where words are missing,
+and the agent fills the draft's per-item fields (`→ c4` or `transient — <reason>`) so every
+ledger item is accounted for. When the user says it is done: strip the review block, write
+`intent.md`, move the draft with the dictations to `archive/intent-provenance.md`, and
+write the next-session brief (intent-versus-code check) into the project's tracker.
 
 ## Writing — one call, not four
 

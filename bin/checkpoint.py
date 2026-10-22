@@ -305,7 +305,8 @@ DELTA_NOTE = ("Intent: {path} is the user's intent note (`## What this is` is pr
               "session start; `## Decided` / `## Open` are read when the task touches them). "
               "`### Intent delta` below lists what the user said since, not yet in the note: "
               "draft a statement in the user's voice, get their approval, then append it to "
-              "intent.md citing the dN. Never edit an existing line of intent.md.")
+              "its section of intent.md citing the dN and copy the quote to "
+              "archive/intent-provenance.md. Never edit an existing line of intent.md.")
 
 # Legacy ledger budget: a `### User Intent` ledger beyond this many chars is cut to its
 # newest items on read. 60k chars is ~15k tokens — large, but it fits one tool result
@@ -671,12 +672,15 @@ project: {project}
 
 # {project} — intent note draft from the checkpoint ledger ({today})
 
-Mechanical extract of the `### User Intent` ledger in the newest checkpoint: {count} items.
-Every quote is verbatim. The agent fills `statement` (one or two sentences in the user's
-voice, present tense, what they want — not a paraphrase of the chat), `tag` (decided | open
-| retired, with "superseded by <item>" for retired) and `topic`; the USER reviews, edits and
-approves. Only then is `projects/{project}/intent.md` written, citing `(ledger N)` on each
-entry as provenance. Until the note exists the project stays in ledger mode.
+Mechanical extract of the `### User Intent` ledger in the newest checkpoint: {count} items,
+every quote verbatim. This file is the AUDIT TRAIL of the migration, not what the user reads:
+the agent reads the whole ledger and writes a consolidated proposal in the intent note's shape
+(see the checkpoint skill, "The shape of the note"), the user edits that proposal in place,
+and the agent fills each block below with the statement that absorbed it (`statement: → c4`)
+or `tag: transient — <reason>` so every item is accounted for. When the user approves,
+`projects/{project}/intent.md` is written and this file moves to
+`projects/{project}/archive/intent-provenance.md` as the permanent quote record. Until the
+note exists the project stays in ledger mode.
 
 Related: [[{project}/working-context]], [[2026-10-20-stack-usage-audit]].
 

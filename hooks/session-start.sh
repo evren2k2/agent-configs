@@ -70,7 +70,7 @@ if [ -n "$MATCHED_PROJECT" ]; then
     if [ -f "$IN" ]; then
         echo "INTENT — projects/$MATCHED_PROJECT/intent.md is the user's intent note (append-only for agents):"
         awk '/^## What this is/{f=1;next} /^## /{f=0} f' "$IN" | sed '/^[[:space:]]*$/d' | head -12
-        echo "  Decided / Open: read the sections the task touches (vault_semantic_search finds them). New intent this session: draft the statement in the user's voice, get their approval, then append it citing the dN from the checkpoint's Intent delta."
+        echo "  Decided / Open: read the sections the task touches (vault_semantic_search finds them). New intent this session: only a present-tense standing want (not a yes/no on the plan, an operational ask or a how-to-work rule) is a delta item; draft it in the user's voice, get their approval, append it to its section citing the dN and copy the quote to archive/intent-provenance.md. Raise items with the user in words, never by statement id or workplan tag."
     fi
 else
     echo "Action: Use vault_find or vault_project to locate project context."
