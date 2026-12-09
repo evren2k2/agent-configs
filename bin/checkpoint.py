@@ -157,6 +157,49 @@ def carry_intent(body: str, entries: list[str]) -> str:
     return body.rstrip() + "\n\n" + block.rstrip() + "\n"
 
 
+# The intent record (ledger or pending buffer) is kept in the NEWEST entry only. It used
+# to sit in every one of the 5 kept entries, so each file was five copies of one list:
+# rtlgen 657k chars for a 128k record, flop-theory 340k for 66k (measured 2026-12-09).
+CARRIED_NOTE = "(carried forward: the newest entry holds this record)"
+STATE_BUDGET = 8_000
+
+
+def strip_superseded(entries: list[str], delta: bool) -> list[str]:
+    """Replace the intent record of every entry but the newest with CARRIED_NOTE.
+
+    Only where the newest entry really holds it: a legacy ledger must appear verbatim in
+    the newest one (otherwise it is a dropped ledger, and `ledger_gap` / `repair` need
+    the old copy); a pending buffer is rebuilt by `carry_delta` on every write, so the
+    older copies are always superseded.
+    """
+    if len(entries) < 2:
+        return entries
+    newest_ledger = intent_body(entries[-1])
+    out = []
+    for e in entries[:-1]:
+        for rx, ok in ((_INTENT_RE, lambda body: bool(body) and body in newest_ledger),
+                       (_DELTA_RE, lambda body: delta and bool(body))):
+            m = rx.search(e)
+            if not m:
+                continue
+            body = _section_body(e, rx)
+            if body == CARRIED_NOTE or not ok(body):
+                continue
+            rest = e[m.end():]
+            nxt = re.search(r"(?m)^###\s", rest)
+            e = e[:m.end()] + CARRIED_NOTE + "\n\n" + (rest[nxt.start():] if nxt else "")
+        out.append(e)
+    return out + [entries[-1]]
+
+
+def state_chars(body: str) -> int:
+    """Size of an entry without its intent record: what the agent itself wrote as state."""
+    n = len(body)
+    for rx in (_INTENT_RE, _DELTA_RE):
+        n -= len(_section_body(body, rx))
+    return n
+
+
 def ledger_gap(entries: list[str]) -> str:
     """Prior ledger items the newest entry failed to carry. '' when intact.
 
@@ -175,7 +218,7 @@ def ledger_gap(entries: list[str]) -> str:
     acc = newest
     for e in reversed(entries[:-1]):
         prior = intent_body(e)
-        if prior and prior not in acc:
+        if prior and prior != CARRIED_NOTE and prior not in acc:
             missing.append(prior)
             acc += "\n" + prior
     return "\n".join(reversed(missing))
@@ -351,9 +394,10 @@ def budget_ledger(entry: str, room: int, project: str | None) -> str:
     kept, n_items = _cut_items(ledger, room)
     p = project or "<project>"
     note = (f"(ledger: {n_items} items, {len(ledger):,} chars — the newest {len(kept)} shown; "
-            f"the ledger has outgrown the checkpoint. The full text is in the file; "
-            f"`checkpoint.py read --project {p} --ledger` prints it, and "
-            f"`checkpoint.py migrate --project {p}` drafts the intent note that replaces it.)")
+            f"… {n_items - len(kept)} older ones are not. Do not read them all: look one up "
+            f"with vault_semantic_search(note=\"{p}/working-context\", query=...). The ledger "
+            f"has outgrown the checkpoint; `checkpoint.py migrate --project {p}` drafts the "
+            f"record that replaces it.)")
     m = _INTENT_RE.search(entry)
     rest = entry[m.end():]
     nxt = re.search(r"(?m)^###\s", rest)
@@ -378,8 +422,8 @@ def budget_delta(entry: str, room: int, ctx: Path) -> str:
         used += len(it) + 3
     p = project_of(ctx) or "<project>"
     note = (f"(pending intent: {len(items)} items, {len(body):,} chars — the newest {len(kept)} "
-            f"shown; … {len(items) - len(kept)} older ones are not. They are in {ctx}; "
-            f"`checkpoint.py read --project {p} --budget 0` prints everything.)")
+            f"shown; … {len(items) - len(kept)} older ones are not. Do not read them all: look "
+            f"one up with vault_semantic_search(note=\"{p}/working-context\", query=...).)")
     rest = entry[m.end():]
     nxt = re.search(r"(?m)^###\s", rest)
     tail = rest[nxt.start():] if nxt else ""
@@ -447,8 +491,7 @@ def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUD
         keep = text[-(budget - 400):]
         keep = keep[keep.find("\n") + 1:]
         text = (f"… [{len(text) - len(keep):,} of {len(text):,} chars not shown: the read was cut to "
-                f"fit one result, keeping the newest entry. Ask for fewer checkpoints (n=1), or "
-                f"`checkpoint.py read --budget 0` for everything.]\n" + keep)
+                f"fit one result, keeping the newest entry. Ask for fewer checkpoints (n=1).]\n" + keep)
     return text
 
 
@@ -660,6 +703,16 @@ def cmd_write(args) -> int:
         body = (f"## Checkpoint — {date.today().isoformat()} "
                 f"{time.strftime('%H:%M')}\n\n{body}")
 
+    # The state an entry adds is capped where it is written. A checkpoint says where the
+    # work stopped and points at the notes and files that hold the rest; a long one is
+    # read in full by every later session.
+    if state_chars(body) > STATE_BUDGET:
+        print(f"checkpoint: NOT written. The entry's own sections (everything but the intent "
+              f"record) are {state_chars(body):,} chars; the cap is {STATE_BUDGET:,}. Say less: "
+              f"name the note, file or command that holds a detail instead of restating it, "
+              f"and keep the Rebuild List to pointers.", file=sys.stderr)
+        return 2
+
     if delta_mode(ctx):
         intent_text = intent_path(ctx).read_text(encoding="utf-8")
         body, carried_n, dropped_n = carry_delta(body, entries, intent_text)
@@ -677,6 +730,8 @@ def cmd_write(args) -> int:
     entries.append(body)
     dropped = max(0, len(entries) - args.keep)
     entries = entries[-args.keep:]
+    if not getattr(args, "no_carry", False):
+        entries = strip_superseded(entries, delta_mode(ctx))
 
     _atomic_write_text(ctx, join_document(preamble, entries))
     print(f"checkpoint written: {ctx}  ({len(entries)} kept"

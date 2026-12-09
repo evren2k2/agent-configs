@@ -157,6 +157,100 @@ class CheckpointReadBudgetTests(unittest.TestCase):
         self.assertIn("END-5", out)
 
 
+class WriteSideBoundTests(unittest.TestCase):
+    """The owner's rule (2026-12-09): for a file or checkpoint of arbitrary size the harness
+    must still work, and bounding only what is read does not achieve that — the longer file
+    is still there to be read. These pin the bounds applied when things are written."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.proj = self.home / "obsidian_notes/projects/demo"
+        self.proj.mkdir(parents=True)
+        self.ctx = self.proj / "working-context.md"
+
+    def write(self, body):
+        return subprocess.run([sys.executable, str(REPO / "bin/checkpoint.py"), "write", "--project", "demo",
+                               "--no-timeline"], input=body, text=True, capture_output=True, timeout=60,
+                              env={"HOME": str(self.home), "PATH": __import__("os").environ["PATH"]})
+
+    def test_the_ledger_is_stored_once_however_many_entries_are_kept(self):
+        ledger = "\n".join(f'{i}. [12-0{i % 9 + 1}] "quote {i} ' + "q" * 400 + '"' for i in range(1, 41))
+        self.assertEqual(self.write(f"### User Intent\n{ledger}\n\n### Current Goal\nfirst\n").returncode, 0)
+        for k in range(2, 7):
+            self.assertEqual(self.write(f"### Current Goal\nwrite {k}\n").returncode, 0)
+        text = self.ctx.read_text(encoding="utf-8")
+        _, entries = cp.split_document(text)
+        self.assertEqual(len(entries), 5)
+        self.assertEqual(text.count('"quote 7 '), 1, "the record must live in the newest entry only")
+        self.assertIn('"quote 7 ', entries[-1])
+        self.assertEqual([cp.intent_body(e) for e in entries[:-1]], [cp.CARRIED_NOTE] * 4)
+        self.assertLess(len(text), 2 * len(ledger), "the file must not be one copy per kept entry")
+        self.assertEqual(cp.ledger_gap(entries), "", "a stored-once ledger is not a dropped ledger")
+
+    def test_a_ledger_dropped_by_a_hand_written_entry_is_still_recovered(self):
+        self.write('### User Intent\n1. "the original ask"\n\n### Current Goal\na\n')
+        self.write("### Current Goal\nb\n")
+        with self.ctx.open("a", encoding="utf-8") as f:          # the 2026-09-21 failure
+            f.write("\n---CHECKPOINT---\n\n## Checkpoint — by hand\n\n### User Intent\nsee earlier\n")
+        _, entries = cp.split_document(self.ctx.read_text(encoding="utf-8"))
+        self.assertIn("the original ask", cp.ledger_gap(entries))
+
+    def test_the_pending_buffer_is_stored_once_in_delta_mode(self):
+        (self.proj / "intent.md").write_text("# I\n\n## What this is\nx\n", encoding="utf-8")
+        self.write('### Intent delta\n- [2026-12-01] a standing want — source: "FIRST-WORDS"\n\n### Current Goal\na\n')
+        self.write("### Current Goal\nb\n")
+        self.write("### Current Goal\nc\n")
+        text = self.ctx.read_text(encoding="utf-8")
+        self.assertEqual(text.count("FIRST-WORDS"), 1)
+        _, entries = cp.split_document(text)
+        self.assertIn("FIRST-WORDS", entries[-1])
+
+    def test_an_entry_whose_own_state_is_too_long_is_refused(self):
+        p = self.write("### Current Goal\ng\n\n### Progress\n" + "detail " * 2000)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("NOT written", p.stderr)
+        self.assertFalse(self.ctx.exists())
+        long_words = '### User Intent\n1. "' + "w" * 20000 + '"\n\n### Current Goal\ng\n'
+        self.assertEqual(self.write(long_words).returncode, 0, "the owner's words are not the agent's state")
+
+    def test_read_notes_never_point_at_the_whole_file(self):
+        src = (REPO / "bin/checkpoint.py").read_text(encoding="utf-8")
+        for fn in ("def budget_ledger", "def budget_delta"):
+            body = src[src.index(fn):src.index("\ndef ", src.index(fn) + 10)]
+            self.assertNotIn("--budget 0", body)
+            self.assertNotIn("full text is in the file", body)
+            self.assertIn("Do not read them all", body)
+
+    def vault_write(self, path):
+        payload = json.dumps({"session_id": "s", "tool_input": {"file_path": str(path)}})
+        out = subprocess.run(["bash", str(REPO / "hooks/validate-vault-write.sh")], input=payload, text=True,
+                             capture_output=True, timeout=30,
+                             env={"HOME": str(self.home), "PATH": "/usr/bin:/bin",
+                                  "XDG_CACHE_HOME": str(self.home / "cache")}).stdout
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    FM = "---\ndate: 2026-12-09\ntags: [x]\ntype: concept\nstatus: active\n---\nsee [[other]]\n"
+
+    def test_a_node_over_its_budget_is_told_to_split(self):
+        (self.proj / "tree").mkdir()
+        node = self.proj / "tree/big-node.md"
+        node.write_text(self.FM + "- open item\n" * 700, encoding="utf-8")
+        msg = self.vault_write(node)
+        self.assertIn("OVER BUDGET", msg)
+        self.assertIn("child node", msg)
+        node.write_text(self.FM + "- open item\n" * 50, encoding="utf-8")
+        self.assertEqual(self.vault_write(node), "")
+
+    def test_a_note_over_800_lines_is_told_to_split(self):
+        n = self.proj / "long-note.md"
+        n.write_text(self.FM + "line\n" * 900, encoding="utf-8")
+        self.assertIn("OVER LIMIT", self.vault_write(n))
+        n.write_text(self.FM + "line\n" * 100, encoding="utf-8")
+        self.assertEqual(self.vault_write(n), "")
+
+
 class HookClampTests(unittest.TestCase):
     def test_a_part_that_overruns_anyway_is_cut_at_a_line_end(self):
         """The pending-dispositions block is not budgeted line by line; the clamp must hold it."""

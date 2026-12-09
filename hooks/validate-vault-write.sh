@@ -100,6 +100,27 @@ if [ -f "$FILE_PATH" ]; then
     fi
 fi
 
+# Check 5: size budgets, enforced where a note is WRITTEN. A file an agent reads must not
+# grow with the age of the project: a node that outgrows its budget splits into children,
+# a note that outgrows its limit splits by topic. Bounding what a tool returns does not
+# help while the longer file is still there to be read.
+if [ -f "$FILE_PATH" ]; then
+    case "$FILE_PATH" in
+        */tree/*)
+            NODE_CHARS=$(wc -m < "$FILE_PATH" 2>/dev/null || echo 0)
+            if [ "$NODE_CHARS" -gt 6000 ]; then
+                ERRORS+="OVER BUDGET: this node is $NODE_CHARS characters; a node's budget is 6,000. Split it: move a group of its open items into a child node (same folder, \`parent:\` set to this node) and leave one line pointing at the child. Do not make room by deleting what is still open.\n"
+            fi
+            ;;
+        *)
+            NOTE_LINES=$(wc -l < "$FILE_PATH" 2>/dev/null || echo 0)
+            if [ "$NOTE_LINES" -gt 800 ]; then
+                ERRORS+="OVER LIMIT: this note is $NOTE_LINES lines; the limit is 800. Split it by topic into notes that link to each other, or start a new dated note and link back, instead of appending here.\n"
+            fi
+            ;;
+    esac
+fi
+
 MSG=""
 if [ -n "$ERRORS" ]; then
     MSG=$(printf 'VAULT WRITE VALIDATION FAILED for %s:\n%b\nFix these issues in the file you just wrote.' "$BASENAME" "$ERRORS")
