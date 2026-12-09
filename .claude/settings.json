@@ -1,4 +1,8 @@
 {
+  "autoCompactWindow": 550000,
+  "env": {
+    "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "400000"
+  },
   "permissions": {
     "allow": [
       "Read(~/obsidian_notes/**)",
@@ -22,9 +26,15 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ~/.agent-configs/hooks/session-start.sh",
+            "command": "bash ~/.agent-configs/hooks/session-start.sh global",
             "timeout": 10,
             "statusMessage": "Loading vault context..."
+          },
+          {
+            "type": "command",
+            "command": "bash ~/.agent-configs/hooks/session-start.sh project",
+            "timeout": 10,
+            "statusMessage": "Loading project context..."
           }
         ]
       }
@@ -37,18 +47,6 @@
             "command": "bash ~/.agent-configs/hooks/pre-compact.sh",
             "timeout": 10,
             "statusMessage": "Checking vault state before compression..."
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash ~/.agent-configs/hooks/session-stop.sh",
-            "timeout": 5,
-            "statusMessage": "Session log check..."
           }
         ]
       }

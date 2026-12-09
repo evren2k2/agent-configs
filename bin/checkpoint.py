@@ -635,6 +635,13 @@ def cmd_write(args) -> int:
 
     if not args.no_timeline:
         print(f"timeline updated:   {append_timeline(ctx, body)}")
+    # A checkpoint is the natural moment to reflect, and the agent reads this output
+    # anyway: the reminder costs no extra turn here (it used to ride on a Stop hook,
+    # which did). Sessions that write to the vault only through the shell never trip
+    # the vault-write hook, so this is the one place they hear it.
+    reminder = BIN_DIR.parent / "hooks" / "reflect-reminder.txt"
+    if reminder.is_file():
+        print("\n" + reminder.read_text(encoding="utf-8").rstrip())
     return 0
 
 

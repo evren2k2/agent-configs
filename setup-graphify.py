@@ -8,8 +8,9 @@ stay modular — a graphify-only user never needs the vault tool, and vice versa
   - both            -> run both; graphify's installer preserves any existing vault-mcp entry.
 
 Per assistant:
-  claude  per project: graphify's own `claude install --project` (skill, CLAUDE.md section,
-          PreToolUse hooks) + a project .mcp.json entry pointing at graphify-out/graph.json.
+  claude  per project: graphify's own `claude install --project` (skill, CLAUDE.md section)
+          + a project .mcp.json entry pointing at graphify-out/graph.json. The PreToolUse
+          reminder hooks that installer also writes are removed again (drop_call_reminders).
   agy     once, globally: the `graphify` plugin under .antigravity/plugins/ (the same skill
           + references as Claude's, plus an mcp_config.json whose graph path is relative to
           the working directory — agy MCP servers are global, so the server follows the
@@ -185,6 +186,37 @@ def _merge_server(path: Path, key: str, val: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
 
+def drop_call_reminders(project: Path):
+    """Remove the PreToolUse reminder hooks graphify's installer writes into the project.
+
+    They inject "MANDATORY: ... run `graphify query` before grepping" on every Bash or
+    Read call that looks like a search. Measured over the Claude Code transcripts of
+    2026-11-06 to 12-09: 2,011 injections (445k characters) against 36 graphify queries
+    and 1,680 grep-type calls in RTLGen — the reminder did not change which tool was
+    used. The CLAUDE.md section the installer writes says when graphify helps; it stays.
+    """
+    for name in ("settings.json", "settings.local.json"):
+        path = project / ".claude" / name
+        if not path.exists():
+            continue
+        d = json.loads(path.read_text(encoding="utf-8"))
+        groups = d.get("hooks", {}).get("PreToolUse") or []
+        kept = []
+        for g in groups:
+            hooks = [h for h in g.get("hooks", []) if "graphify-out/graph.json" not in h.get("command", "")]
+            if hooks:
+                kept.append({**g, "hooks": hooks})
+        if kept == groups:
+            continue
+        if kept:
+            d["hooks"]["PreToolUse"] = kept
+        else:
+            del d["hooks"]["PreToolUse"]
+            if not d["hooks"]:
+                del d["hooks"]
+        path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        print(f"[graphify] removed the per-call reminder hooks from {path}")
+
 def register_project(project: Path):
     print(f"[graphify] registering in {project} for: {' '.join(PLATFORMS)}")
     # graphify's own installer: skill + CLAUDE.md section + PreToolUse hooks. agy is
@@ -195,6 +227,8 @@ def register_project(project: Path):
         if p == "agy":
             continue
         run([GRAPHIFY, p, "install", "--project"], cwd=project)
+    if "claude" in PLATFORMS:
+        drop_call_reminders(project)
     # MCP server registration (launcher, project-relative graph), preserving existing servers
     if "claude" in PLATFORMS:
         _merge_server(project / ".mcp.json", "graphify", _server(trust=False))

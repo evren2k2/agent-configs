@@ -489,8 +489,8 @@ class LedgerDefenceTests(unittest.TestCase):
         text = CLAUDE_INSTRUCTIONS.read_text(encoding="utf-8")
         self.assertIn("--scope global", text)
         self.assertIn("working-mode.md", text)
-        stop = (REPO / "hooks/session-stop.sh").read_text(encoding="utf-8")
-        self.assertIn("--scope", stop)
+        reminder = (REPO / "hooks/reflect-reminder.txt").read_text(encoding="utf-8")
+        self.assertIn("--scope", reminder)
 
 
 class SingleParserTests(unittest.TestCase):
@@ -517,6 +517,179 @@ class SingleParserTests(unittest.TestCase):
         src = (REPO / "bin/checkpoint.py").read_text(encoding="utf-8")
         self.assertRegex(src, r"SEP_RE\s*=\s*re\.compile\(r?\"\(\?m\)\^---CHECKPOINT---")
         self.assertIn("SEP_RE.split(text)", src)
+
+
+class HookDeliveryTests(unittest.TestCase):
+    """2026-12-09 — what a hook prints only counts if it reaches the model, and at what cost.
+
+    Two measured defects. (1) Claude Code keeps a hook's output inline only up to 10,000
+    characters per hook command; past that the model sees a 2 KB preview. rtlgen's
+    session-start output was 12 KB, so the working mode never arrived unless the agent
+    opened a file. (2) The reflection reminder rode on a Stop hook, whose
+    additionalContext makes the model take another full-context turn every time.
+    """
+
+    CAP = 10_000
+
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.vault = self.home / "obsidian_notes"
+        self.proj = self.vault / "projects/demo"
+        (self.proj / "decisions").mkdir(parents=True)
+        (self.vault / "agent").mkdir()
+        (self.vault / "agent/learned-dispositions.md").write_text(
+            "---\ndate: 2026-10-07\n---\n\n- **measure first**\n", encoding="utf-8")
+        self.cwd = self.home / "src/demo"
+        self.cwd.mkdir(parents=True)
+
+    def env(self, claude=True):
+        e = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": str(self.home / "cache")}
+        if claude:
+            e["CLAUDECODE"] = "1"
+        return e
+
+    def start(self, *args, stdin="{}"):
+        import subprocess
+        return subprocess.run(["bash", str(SESSION_START), *args], input=stdin, text=True,
+                              capture_output=True, cwd=str(self.cwd), env=self.env(), timeout=30).stdout
+
+    def big_project(self):
+        (self.proj / "decisions/working-mode.md").write_text(
+            "# wm\n\n" + "".join(f"- **rule {i}** " + "x" * 600 + "\n" for i in range(40)), encoding="utf-8")
+        (self.proj / "intent.md").write_text(
+            "# I\n\n## What this is\n\n" + "A compiler. " * 150 + "\n\n## Decided\n- d\n", encoding="utf-8")
+
+    # --- session start: two parts, each under the cap ---
+
+    def test_claude_binds_both_parts_and_agy_the_whole(self):
+        hooks = json.loads(CLAUDE_SETTINGS.read_text(encoding="utf-8"))["hooks"]
+        cmds = [h["command"] for g in hooks["SessionStart"] for h in g["hooks"]]
+        self.assertEqual([c.split("session-start.sh")[1].strip() for c in cmds], ["global", "project"],
+                         "one command would put both parts under a single 10,000-character cap")
+        agy = (AGY / "hooks.json").read_text(encoding="utf-8")
+        self.assertIn("PreInvocation session-start.sh\"", agy, "agy has no cap and takes both parts in one run")
+
+    def test_the_parts_partition_the_output(self):
+        (self.proj / "decisions/working-mode.md").write_text("- **be terse**\n", encoding="utf-8")
+        g, p, both = self.start("global"), self.start("project"), self.start()
+        self.assertIn("LEARNED DISPOSITIONS", g)
+        self.assertIn("cache-keepalive", g)
+        self.assertNotIn("CWD project", g)
+        self.assertIn("CWD project: demo", p)
+        self.assertIn("- **be terse**", p)
+        self.assertNotIn("LEARNED DISPOSITIONS", p)
+        self.assertEqual(both, g + p)
+
+    def test_a_project_that_fits_is_printed_whole(self):
+        (self.proj / "decisions/working-mode.md").write_text("- **be terse**\n", encoding="utf-8")
+        (self.proj / "intent.md").write_text("# I\n\n## What this is\n\nA compiler for X.\n", encoding="utf-8")
+        p = self.start("project")
+        self.assertIn("A compiler for X.", p)
+        self.assertNotIn("did not fit", p)
+
+    def test_an_oversized_project_part_stays_under_the_cap_and_names_what_to_read(self):
+        self.big_project()
+        p = self.start("project")
+        self.assertLess(len(p), self.CAP)
+        self.assertIn("- **rule 0**", p, "the lines that fit must still be printed")
+        shown = p.count("\n- **rule ")
+        self.assertIn(f"  {40 - shown} more line(s) did not fit", p, "every rule is either printed or counted")
+        self.assertIn("did not fit in this hook's output. READ ~/obsidian_notes/projects/demo/decisions/working-mode.md IN FULL NOW", p)
+        self.assertIn("`## What this is` did not fit", p)
+        self.assertIn("Decided / Open", p, "the intent rule line must survive the degradation")
+
+    def test_an_oversized_global_part_stays_under_the_cap_and_names_what_to_read(self):
+        (self.vault / "agent/learned-dispositions.md").write_text(
+            "".join(f"- **d{i}** " + "y" * 600 + "\n" for i in range(25)), encoding="utf-8")
+        g = self.start("global")
+        self.assertLess(len(g), self.CAP)
+        self.assertIn("READ ~/obsidian_notes/agent/learned-dispositions.md IN FULL NOW", g)
+        self.assertIn("cache-keepalive", g, "the lines after the dispositions must not be the part that is lost")
+
+    def test_after_a_compaction_the_reads_come_first(self):
+        (self.proj / "working-context.md").write_text("x\n", encoding="utf-8")
+        (self.proj / "intent.md").write_text("# I\n\n## What this is\n\nA thing.\n", encoding="utf-8")
+        (self.proj / "decisions/constraints.md").write_text("c\n", encoding="utf-8")
+        for payload in ('{"source":"compact"}', '{"hook_event_name": "SessionStart", "source": "compact"}'):
+            p = self.start("project", stdin=payload)
+            self.assertTrue(p.startswith("CONTEXT WAS JUST COMPACTED"), p[:80])
+            head = p.split("CWD project")[0]
+            self.assertIn('vault_checkpoint(project="demo")', head)
+            self.assertIn("projects/demo/intent.md, projects/demo/decisions/constraints.md", head)
+            self.assertNotIn("procedure.md", head, "only files that exist are named")
+        self.assertNotIn("COMPACTED", self.start("project", stdin='{"source":"startup"}'))
+        self.assertNotIn("COMPACTED", self.start("global", stdin='{"source":"compact"}'))
+
+    # --- the reflection reminder: delivered on output the model already reads ---
+
+    def test_claude_has_no_stop_hook_and_agy_keeps_its_only_channel(self):
+        self.assertNotIn("Stop", json.loads(CLAUDE_SETTINGS.read_text(encoding="utf-8"))["hooks"],
+                         "a Stop hook that emits additionalContext costs an extra turn per fire")
+        self.assertIn("Stop session-stop.sh", (AGY / "hooks.json").read_text(encoding="utf-8"))
+
+    def test_one_reminder_text_feeds_every_channel(self):
+        text = (REPO / "hooks/reflect-reminder.txt").read_text(encoding="utf-8")
+        for needle in ("SESSION LOG", "KNOWLEDGE CHECK", "DISPOSITION CHECK", "seen --match"):
+            self.assertIn(needle, text)
+        for rel in ("hooks/session-stop.sh", "hooks/validate-vault-write.sh", "bin/checkpoint.py"):
+            self.assertIn("reflect-reminder.txt", (REPO / rel).read_text(encoding="utf-8"), rel)
+
+    def vault_write(self, claude):
+        import subprocess
+        note = self.proj / "good-note.md"
+        note.write_text("---\ndate: 2026-12-09\ntags: [x]\ntype: concept\nstatus: active\n---\nsee [[other]]\n",
+                        encoding="utf-8")
+        payload = json.dumps({"session_id": "s1", "tool_input": {"file_path": str(note)}})
+        return subprocess.run(["bash", str(REPO / "hooks/validate-vault-write.sh")], input=payload, text=True,
+                              capture_output=True, env=self.env(claude), timeout=30).stdout
+
+    def test_a_vault_write_delivers_the_reminder_once_an_hour_under_claude(self):
+        first = json.loads(self.vault_write(claude=True))["hookSpecificOutput"]
+        self.assertEqual(first["hookEventName"], "PostToolUse")
+        self.assertIn("DISPOSITION CHECK", first["additionalContext"])
+        self.assertEqual(self.vault_write(claude=True), "", "a second write inside the hour must be silent")
+        markers = [f.name for f in (self.home / "cache/agent-configs/stop-reminders").iterdir()]
+        self.assertFalse([m for m in markers if m.startswith("activity-")],
+                         "no marker may be left for a Stop hook Claude Code no longer runs")
+
+    def test_under_agy_the_write_only_leaves_the_marker_for_stop(self):
+        self.assertEqual(self.vault_write(claude=False), "")
+        markers = [f.name for f in (self.home / "cache/agent-configs/stop-reminders").iterdir()]
+        self.assertTrue([m for m in markers if m.startswith("activity-")])
+
+    def test_writing_a_checkpoint_prints_the_reminder(self):
+        import subprocess, sys
+        p = subprocess.run([sys.executable, str(REPO / "bin/checkpoint.py"), "write", "--project", "demo",
+                            "--no-timeline"], input="### Current Goal\nx\n", text=True, capture_output=True,
+                           env={**self.env(), "PATH": __import__("os").environ["PATH"]}, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("checkpoint written", p.stdout)
+        self.assertIn("DISPOSITION CHECK", p.stdout)
+
+    # --- graphify: the per-call reminder is removed after its installer writes it ---
+
+    def test_graphify_call_reminders_are_dropped_and_other_hooks_kept(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("setup_graphify", REPO / "setup-graphify.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        proj = self.home / "repo"
+        (proj / ".claude").mkdir(parents=True)
+        nag = {"type": "command", "command": "[ -f graphify-out/graph.json ] && echo MANDATORY"}
+        mine = {"type": "command", "command": "bash my-guard.sh"}
+        (proj / ".claude/settings.json").write_text(json.dumps(
+            {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [nag, mine]},
+                                      {"matcher": "Read|Glob", "hooks": [nag]}]}}), encoding="utf-8")
+        (proj / ".claude/settings.local.json").write_text(json.dumps(
+            {"permissions": {}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [nag]}]}}), encoding="utf-8")
+        mod.drop_call_reminders(proj)
+        self.assertEqual(json.loads((proj / ".claude/settings.json").read_text())["hooks"]["PreToolUse"],
+                         [{"matcher": "Bash", "hooks": [mine]}])
+        self.assertEqual(json.loads((proj / ".claude/settings.local.json").read_text()), {"permissions": {}})
+        self.assertIn("drop_call_reminders(project)", (REPO / "setup-graphify.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

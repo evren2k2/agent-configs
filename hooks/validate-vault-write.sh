@@ -39,10 +39,19 @@ case "$FILE_PATH" in
     */scripts/*) exit 0 ;;
 esac
 
-# Signal to the Stop hook that meaningful vault work happened. Keyed identically
-# to session-stop.sh so the marker written here is the one it consumes. Set for
-# any real vault note (past the exempt/system/script filters above), whether or
-# not the validation below passes — a write is work either way.
+# Meaningful vault work happened (any real vault note past the exempt/system/script
+# filters above, whether or not the validation below passes — a write is work either
+# way), so the reflection reminder (hooks/reflect-reminder.txt) is due.
+#
+# Claude Code: deliver it HERE, on a tool result the model is about to read anyway, at
+# most once an hour per session. It used to be delivered at Stop, where additionalContext
+# makes the model take another turn: measured 2026-11-06 → 12-09, 87 fires each cost at
+# least one extra full-context request and 39 of them answered "nothing to queue".
+# `checkpoint.py write` prints the same text, which covers sessions that write to the
+# vault through the shell and never trip this hook.
+#
+# agy: PostToolUse cannot speak to the model there, so the marker is still left for
+# session-stop.sh (bound in .antigravity/plugins/obsidian/hooks.json), keyed identically.
 AKEY=$(echo "$INPUT" | python3 -c "import sys,json,hashlib
 d=json.load(sys.stdin)
 k=d.get('session_id') or d.get('transcript_path') or ''
@@ -51,7 +60,15 @@ print(hashlib.sha256(k.encode()).hexdigest()[:16] if k else '')" 2>/dev/null)
 ADIR="${XDG_CACHE_HOME:-$HOME/.cache}/agent-configs/stop-reminders"
 mkdir -p "$ADIR" 2>/dev/null
 find "$ADIR" -type f -mtime +7 -delete 2>/dev/null       # keep the marker dir bounded
-: > "$ADIR/activity-$AKEY"
+REMINDER=""
+if [ -n "$CLAUDECODE" ]; then
+    if [ -z "$(find "$ADIR/reminded-$AKEY" -mmin -60 2>/dev/null)" ]; then
+        : > "$ADIR/reminded-$AKEY"
+        REMINDER=$(cat "$(dirname "$0")/reflect-reminder.txt" 2>/dev/null)
+    fi
+else
+    : > "$ADIR/activity-$AKEY"
+fi
 
 ERRORS=""
 
@@ -83,9 +100,17 @@ if [ -f "$FILE_PATH" ]; then
     fi
 fi
 
+MSG=""
 if [ -n "$ERRORS" ]; then
-    # PostToolUse plain stdout is invisible to the model; emit additionalContext
-    # JSON (exit 0, non-blocking) so Claude actually sees the validation result.
     MSG=$(printf 'VAULT WRITE VALIDATION FAILED for %s:\n%b\nFix these issues in the file you just wrote.' "$BASENAME" "$ERRORS")
+fi
+if [ -n "$REMINDER" ]; then
+    MSG="${MSG:+$MSG
+
+}$REMINDER"
+fi
+if [ -n "$MSG" ]; then
+    # PostToolUse plain stdout is invisible to the model; emit additionalContext
+    # JSON (exit 0, non-blocking) so Claude actually sees it.
     python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":sys.argv[1]}}))' "$MSG"
 fi

@@ -91,7 +91,7 @@ To migrate an existing project: `python3 ~/.agent-configs/bin/checkpoint.py migr
 > *"When I said the hook looks good, I meant your proposal for the hook modification looked good."*
 > *"The outline is NOT the hard truth for what needs to be done; I am."*
 
-Corrections like these are **dispositions**: how to work, not what is true about a system. At the end of a turn that wrote to the vault, the Stop hook asks the agent where it was corrected and has it queue a one-line rule with your words as provenance:
+Corrections like these are **dispositions**: how to work, not what is true about a system. When the agent writes a vault note or a checkpoint, a short reminder on that tool result asks it where it was corrected and has it queue a one-line rule with your words as provenance:
 
 ```bash
 python3 ~/.agent-configs/bin/instincts.py propose --disposition '<rule>' --origin '<your words>' --project <p> [--scope global]

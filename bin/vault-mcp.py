@@ -165,12 +165,13 @@ class VaultMCPServer:
                                     "symbol/name/project-ID lookups. Pass `note` to search "
                                     "inside one note (a Tier-2 read of a large note) or "
                                     "`folder` to search one folder recursively; the scope is "
-                                    "applied before ranking, so `limit` hits still come back."),
+                                    "applied before ranking, so `limit` hits still come back. "
+                                    "Five passages by default; pass `limit` for more."),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "query": {"type": "string", "description": "Natural-language query / concept"},
-                            "limit": {"type": "integer", "default": 10},
+                            "limit": {"type": "integer", "default": 5},
                             "note": {"type": "string",
                                      "description": "Optional: only this note (stem, qualified key or path)"},
                             "folder": {"type": "string",
@@ -349,7 +350,11 @@ class VaultMCPServer:
 
     def tool_semantic_search(self, idx, args):
         query = args.get("query")
-        limit = args.get("limit", 10)
+        # Five passages by default, not ten: measured over the transcripts of 2026-11-06 →
+        # 12-09 the median result was 10,209 characters, eight times a vault grep's, and it
+        # stays in context for the rest of the session. A passage is up to 350 words, so
+        # five is still a few thousand characters; ask for more with `limit` when needed.
+        limit = args.get("limit", 5)
         if not query:
             return {"content": [{"type": "text", "text": "Error: 'query' is required."}]}
         sem = self._ensure_semantic(idx)
@@ -389,7 +394,7 @@ class VaultMCPServer:
                 "project": fm.get("project"),
                 "text": h["text"],
             })
-        return {"content": [{"type": "text", "text": json.dumps(results, indent=2)}]}
+        return {"content": [{"type": "text", "text": json.dumps(results, indent=1, ensure_ascii=False)}]}
 
     def run(self):
         # Simple JSON-RPC loop over stdio
