@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""said.py — the log of what the owner typed, written by a hook, never by an agent.
+
+Why it exists. Every earlier record of the owner's words was written by an agent and
+carried from checkpoint to checkpoint: a verbatim ledger (bulky), a hand-edited intent
+note (tedious), a pending buffer (321 items in rtlgen). All of them grew in files that
+agents read. This log is the one thing allowed to grow without bound (the owner's rule,
+2026-12-09), because nothing loads it: it is appended mechanically, split by month, and
+only ever searched or cited by date. A node or note that states what the owner wants
+points here for the words; it does not copy them.
+
+  said.py capture              UserPromptSubmit hook: stdin is the hook JSON
+  said.py backfill [--project P]   one-off: fill the log from the Claude Code transcripts
+
+Each entry is the owner's message verbatim, under the time and session, with the
+assistant message it answers quoted above it — a reply like "1. yes 2. no" means nothing
+without the question. Entries go to projects/<p>/said/YYYY-MM.md (agent/said/ when the
+working directory maps to no project).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+VAULT = Path.home() / "obsidian_notes"
+REPLY_HEAD, REPLY_TAIL = 1_000, 3_000      # how much of the answered message is quoted
+MIN_REPLY = 40      # shorter assistant texts are replies to pings ("ok"), not what the owner answers
+# Not the owner's typing: harness-injected blocks, and prompts a schedule fires, which
+# by this stack's convention open with a [tag].
+_NOT_OWNER = re.compile(r"^\s*(<|\[[^\]\n]{1,80}\])")
+
+
+def project_for(cwd: str, vault: Path = VAULT) -> str | None:
+    """Same mapping as hooks/session-start.sh: the directory name, then a keyword."""
+    projects = vault / "projects"
+    if not projects.is_dir():
+        return None
+    name = re.sub(r"-+", "-", Path(cwd).name.replace(" ", "-").replace("_", "-").lower())
+    if (projects / name).is_dir():
+        return name
+    low = cwd.lower()
+    for d in sorted(p for p in projects.iterdir() if p.is_dir()):
+        if any(len(k) >= 4 and k in low for k in d.name.split("-")):
+            return d.name
+    return None
+
+
+def project_for_session(transcript: str, cwd: str, vault: Path = VAULT) -> str | None:
+    """The project of the directory the session was STARTED in.
+
+    The working directory at the time of a prompt is wherever the agent last `cd`-ed —
+    in the session this was written in, two of the owner's messages would have been
+    filed under other projects. Claude Code names a session's transcript folder after
+    its launch directory (`/` `_` `.` turned into `-`), so that name is used first.
+    """
+    slug = Path(transcript).parent.name.lower() if transcript else ""
+    projects = vault / "projects"
+    if slug and projects.is_dir():
+        names = sorted((p.name for p in projects.iterdir() if p.is_dir()), key=len, reverse=True)
+        for n in names:
+            if slug.endswith("-" + n):
+                return n
+        for n in sorted(names):
+            if any(len(k) >= 4 and k in slug for k in n.split("-")):
+                return n
+    return project_for(cwd, vault)
+
+
+def last_assistant_text(transcript: str) -> str:
+    """The final text of the assistant's previous turn, from the tail of the transcript."""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 600_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") != "assistant" or d.get("isSidechain"):
+            continue
+        text = "\n".join(b.get("text", "") for b in d.get("message", {}).get("content", [])
+                         if isinstance(b, dict) and b.get("type") == "text").strip()
+        if len(text) >= MIN_REPLY:
+            return text
+    return ""
+
+
+def _quote(reply: str) -> str:
+    if len(reply) > REPLY_HEAD + REPLY_TAIL + 200:
+        reply = reply[:REPLY_HEAD].rstrip() + "\n[…]\n" + reply[-REPLY_TAIL:].lstrip()
+    return "\n".join("> " + ln for ln in reply.splitlines())
+
+
+def append(vault: Path, project: str | None, when: datetime, session: str, prompt: str, reply: str) -> Path | None:
+    """Append one entry; a no-op if this time and session are already in the month's file."""
+    folder = (vault / "projects" / project / "said") if project else (vault / "agent" / "said")
+    path = folder / f"{when:%Y-%m}.md"
+    head = f"## {when:%Y-%m-%d %H:%M:%S} · session {session[:8]}"
+    old = path.read_text(encoding="utf-8") if path.exists() else ""
+    if head in old:
+        return None
+    # A message interrupted and sent again, usually with a few words added: the later
+    # version replaces the earlier one (same session, same opening words, last entry).
+    last = old.rfind("\n## ")
+    if last >= 0 and f"· session {session[:8]}\n" in old[last:]:
+        prev = [ln for ln in old[last:].splitlines()[1:]
+                if ln.strip() and not ln.startswith(">") and ln != "In reply to:"]
+        if prev and prev[0][:120] == prompt.strip().splitlines()[0][:120]:
+            old = old[:last].rstrip("\n") + "\n"
+    if not old:
+        folder.mkdir(parents=True, exist_ok=True)
+        old = (f"---\ndate: {when:%Y-%m}-01\ntags: [agent_util, said-log]\ntype: log\nstatus: active\n"
+               + (f"project: {project}\n" if project else "")
+               + f"---\n\n# What the owner typed, {when:%Y-%m}" + (f" ({project})" if project else "")
+               + "\n\nWritten by `bin/said.py` from a hook. Verbatim. Never loaded whole: search it "
+                 "(vault_semantic_search with `folder`), or cite an entry by its time.\n")
+    entry = f"\n{head}\n\n" + (f"In reply to:\n{_quote(reply)}\n\n" if reply else "") + prompt.strip() + "\n"
+    with path.open("w", encoding="utf-8") as f:
+        f.write(old + entry)
+    return path
+
+
+def cmd_capture(_args) -> int:
+    try:
+        d = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    prompt = d.get("prompt") or ""
+    if not prompt.strip() or _NOT_OWNER.match(prompt) or prompt.lstrip().startswith("/"):
+        return 0
+    transcript = d.get("transcript_path") or ""
+    append(VAULT, project_for_session(transcript, d.get("cwd") or "."), datetime.now(),
+           d.get("session_id") or "unknown", prompt, last_assistant_text(transcript))
+    return 0            # prints nothing: a hook that speaks would cost context on every prompt
+
+
+def cmd_backfill(args) -> int:
+    root = Path.home() / ".claude" / "projects"
+    n = 0
+    for tf in sorted(root.glob("*/*.jsonl")):
+        reply, session = "", tf.stem
+        with tf.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get("isSidechain"):
+                    continue
+                if d.get("type") == "assistant":
+                    text = "\n".join(b.get("text", "") for b in d.get("message", {}).get("content", [])
+                                     if isinstance(b, dict) and b.get("type") == "text").strip()
+                    reply = text if len(text) >= MIN_REPLY else reply
+                elif d.get("type") == "user" and not d.get("isMeta"):
+                    c = d.get("message", {}).get("content")
+                    if not isinstance(c, str) or not c.strip() or _NOT_OWNER.match(c) or c.lstrip().startswith("/"):
+                        continue
+                    if c.startswith("This session is being continued from a previous conversation"):
+                        continue
+                    project = project_for_session(str(tf), d.get("cwd") or ".")
+                    if args.project and project != args.project:
+                        continue
+                    try:
+                        when = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+                    except (KeyError, ValueError):
+                        continue
+                    if append(VAULT, project, when, session, c, reply):
+                        n += 1
+    print(f"said: {n} entries added")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("capture").set_defaults(fn=cmd_capture)
+    b = sub.add_parser("backfill")
+    b.add_argument("--project")
+    b.set_defaults(fn=cmd_backfill)
+    args = ap.parse_args()
+    try:
+        return args.fn(args)
+    except Exception:           # a hook must never block a prompt
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

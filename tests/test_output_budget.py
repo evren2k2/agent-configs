@@ -251,6 +251,81 @@ class WriteSideBoundTests(unittest.TestCase):
         self.assertEqual(self.vault_write(n), "")
 
 
+class SaidLogTests(unittest.TestCase):
+    """The log of the owner's messages: mechanical, verbatim, with what it answers."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        (self.home / "obsidian_notes/projects/demo").mkdir(parents=True)
+        self.cwd = self.home / "src/demo"
+        self.cwd.mkdir(parents=True)
+        (self.home / "obsidian_notes/projects/other-thing").mkdir()
+        tdir = self.home / ".claude/projects/-home-x-src-demo"
+        tdir.mkdir(parents=True)
+        self.transcript = tdir / "sess-1234-5678.jsonl"
+        self.transcript.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Earlier answer."}]}},
+            {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "SUBAGENT"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Two questions for you before I continue: 1. A or B? 2. ship?"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+        ]) + "\n", encoding="utf-8")
+
+    def capture(self, prompt, session="sess-1234-5678"):
+        payload = json.dumps({"prompt": prompt, "session_id": session, "cwd": str(self.cwd),
+                              "transcript_path": str(self.transcript)})
+        p = subprocess.run([sys.executable, str(REPO / "bin/said.py"), "capture"], input=payload, text=True,
+                           capture_output=True, timeout=30, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"})
+        self.assertEqual((p.returncode, p.stdout), (0, ""), "the hook must be silent: output would cost context")
+        files = sorted((self.home / "obsidian_notes/projects/demo/said").glob("*.md")) \
+            if (self.home / "obsidian_notes/projects/demo/said").is_dir() else []
+        return files[0].read_text(encoding="utf-8") if files else ""
+
+    def test_a_message_is_logged_verbatim_with_what_it_answers(self):
+        text = self.capture("1. B, because A was ruled out\n2. yes — ship it")
+        self.assertIn("1. B, because A was ruled out\n2. yes — ship it", text)
+        self.assertIn("> Two questions for you before I continue: 1. A or B? 2. ship?", text)
+        self.assertNotIn("> ok", text, "a reply to a ping is not what the owner answers")
+        self.assertNotIn("SUBAGENT", text)
+        self.assertIn("session sess-123", text)
+        self.assertTrue(text.startswith("---\ndate: "), "the month file must carry vault frontmatter")
+        self.assertIn("project: demo", text)
+
+    def test_the_project_is_the_one_the_session_started_in_not_where_the_agent_cd_ed(self):
+        self.cwd = self.home / "obsidian_notes/projects/other-thing"      # the agent wandered off
+        self.assertIn("filed where the session began", self.capture("filed where the session began"))
+        self.assertFalse((self.home / "obsidian_notes/projects/other-thing/said").exists())
+
+    def test_a_message_resent_after_an_interrupt_is_logged_once(self):
+        self.capture("same opening words, first try")
+        import time
+        time.sleep(1.1)
+        text = self.capture("same opening words, first try\nand a line added before sending again")
+        self.assertEqual(text.count("same opening words"), 1, "the later version replaces the earlier")
+        self.assertIn("a line added before sending again", text)
+        time.sleep(1.1)
+        self.assertEqual(self.capture("a different message").count("## 20"), 2)
+
+    def test_scheduled_prompts_and_injected_blocks_are_not_the_owner(self):
+        for p in ('[cache keep-alive] Reply with the single word "ok".', "[check-in] State at 02:20",
+                  "<task-notification>done</task-notification>", "/compact", "   "):
+            self.assertEqual(self.capture(p), "", p)
+
+    def test_the_hook_is_bound_for_claude(self):
+        hooks = json.loads((REPO / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertIn("said.py capture", hooks["UserPromptSubmit"][0]["hooks"][0]["command"])
+
+    def test_a_long_answered_message_keeps_its_head_and_its_end(self):
+        import said
+        q = said._quote("HEAD " + "x" * 9000 + " the decisions for you: 1. TAIL")
+        self.assertIn("HEAD", q)
+        self.assertIn("1. TAIL", q)
+        self.assertIn("[…]", q)
+        self.assertLess(len(q), 4600)
+
+
 class HookClampTests(unittest.TestCase):
     def test_a_part_that_overruns_anyway_is_cut_at_a_line_end(self):
         """The pending-dispositions block is not budgeted line by line; the clamp must hold it."""
