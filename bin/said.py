@@ -111,7 +111,7 @@ def append(vault: Path, project: str | None, when: datetime, session: str, promp
     # version replaces the earlier one (same session, same opening words, last entry).
     last = old.rfind("\n## ")
     if last >= 0 and f"· session {session[:8]}\n" in old[last:]:
-        prev = [ln for ln in old[last:].splitlines()[1:]
+        prev = [ln for ln in old[last:].lstrip("\n").splitlines()[1:]
                 if ln.strip() and not ln.startswith(">") and ln != "In reply to:"]
         if prev and prev[0][:120] == prompt.strip().splitlines()[0][:120]:
             old = old[:last].rstrip("\n") + "\n"
