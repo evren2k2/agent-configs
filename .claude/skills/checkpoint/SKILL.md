@@ -53,6 +53,7 @@ is`; `## Decided` and `## Open` are read when the task touches them.
 - **Never a workplan id** (`C8`, `D1`, `exp5`): name the thing. Statement ids are
   cross-references inside the file; when an item is raised with the user it is described
   in words, never cited by id (behavioral-guidelines §5).
+- When drafting a statement about anyone who writes in the DSL, say "the DSL author", never "I": the owner is the repo author, not every author (rtlgen, 2026-10-31; moved here from the disposition queue 2026-11-06).
 - `## Open` lists the questions the user still owes, each described and pointing at the
   statements it touches; `## Retired` names what superseded each retired direction.
 
