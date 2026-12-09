@@ -97,6 +97,11 @@ echo "" >&2
 # List checkpoint headers. bin/checkpoint.py owns the ---CHECKPOINT--- format;
 # this used to re-implement the scan with grep + sed.
 CP_LIST=$(python3 "$HOME/.agent-configs/bin/checkpoint.py" list 2>/dev/null)
+# The list grows with every project: show at most 40 lines and say how many more.
+CP_N=$(printf '%s\n' "$CP_LIST" | grep -c .)
+if [ "$CP_N" -gt 40 ]; then
+    CP_LIST="$(printf '%s\n' "$CP_LIST" | head -40)"$'\n'"… $((CP_N - 40)) more: python3 ~/.agent-configs/bin/checkpoint.py list"
+fi
 
 if [ -n "$CP_LIST" ]; then
     echo "$CP_LIST" >&2

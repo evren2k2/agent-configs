@@ -39,6 +39,19 @@ fit_lines() {
     printf '%s\n' "$out"
 }
 
+# Last line of defence for a part: whatever it printed, never hand Claude Code more than
+# BUDGET bytes. Cut at a line end and say so.
+clamp() {
+    local LC_ALL=C text
+    text=$(cat)
+    if [ "${#text}" -le "$BUDGET" ]; then
+        [ -n "$text" ] && printf '%s\n' "$text"
+        return
+    fi
+    text="${text:0:$((BUDGET - 200))}"
+    printf '%s\n… output cut at %s bytes: run `bash ~/.agent-configs/hooks/session-start.sh %s` to see all of it.\n' "${text%$'\n'*}" "$BUDGET" "$1"
+}
+
 # --- Detect matching project by CWD name mapping ---
 REPO_NAME=$(basename "$CWD")
 MAPPED_NAME=$(echo "$REPO_NAME" | sed -e 's/ /-/g' -e 's/_/-/g' | tr '[:upper:]' '[:lower:]' | sed -e 's/--/-/g')
@@ -129,12 +142,17 @@ emit_project() {
         for f in intent.md decisions/procedure.md decisions/constraints.md; do
             [ -f "$VAULT/projects/$MATCHED_PROJECT/$f" ] && reads+="${reads:+, }projects/$MATCHED_PROJECT/$f"
         done
-        head+="CONTEXT WAS JUST COMPACTED — the summary above is lossy, and standing instructions are what it loses. Before any other action:"$'\n'
+        # The owner's rule (2026-12-09): the rebuild waits for them. Rebuilding while
+        # nobody is there grows the context again and invites the next idle compaction:
+        # compact, rebuild, idle, compact.
+        head+="CONTEXT WAS JUST COMPACTED — the summary above is lossy, and standing instructions are what it loses."$'\n'
+        head+="  - If the user is not here (a schedule, a ping or a task notification started this turn): do not rebuild and start nothing new. Reply briefly and wait for them."$'\n'
+        head+="  - When the user's next message arrives, rebuild before anything else:"
         if [ -f "$VAULT/projects/$MATCHED_PROJECT/working-context.md" ]; then
-            head+="  - mcp__vault-mcp__vault_checkpoint(project=\"$MATCHED_PROJECT\"), then work its Rebuild List;"$'\n'
+            head+=" mcp__vault-mcp__vault_checkpoint(project=\"$MATCHED_PROJECT\") and its Rebuild List;"
         fi
-        [ -n "$reads" ] && head+="  - read in full: $reads;"$'\n'
-        head+="  - say in your next message that you did. Start nothing new on the summary alone."$'\n'
+        [ -n "$reads" ] && head+=" read in full: $reads;"
+        head+=" then say that you did."$'\n'
     fi
 
     head+="CWD project: $MATCHED_PROJECT"$'\n'
@@ -185,7 +203,7 @@ emit_project() {
 
 case "$PART" in
     global)
-        emit_global
+        emit_global | clamp global
         ;;
     *)
         # The hook input (JSON on stdin) says why the session is starting; only `compact`
@@ -194,8 +212,12 @@ case "$PART" in
         [ -t 0 ] || IFS= read -r -t 0.5 -d '' INPUT
         COMPACTED=""
         [[ "$INPUT" =~ \"source\"[[:space:]]*:[[:space:]]*\"compact\" ]] && COMPACTED=1
-        [ "$PART" = "project" ] || emit_global
-        emit_project
+        if [ "$PART" = "project" ]; then
+            emit_project | clamp project
+        else
+            emit_global
+            emit_project
+        fi
         ;;
 esac
 exit 0

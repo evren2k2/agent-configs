@@ -518,7 +518,8 @@ def _project_group_key(path: str, name: str, depth: int) -> str:
     return "/".join(key_parts) if key_parts else "(root)"
 
 
-def project_compact(idx: dict, name: str, depth: int = 1, expand_archive: bool = False) -> dict:
+def project_compact(idx: dict, name: str, depth: int = 1, expand_archive: bool = False,
+                    folder: str | None = None) -> dict:
     """Lean, sub-folder-grouped view of a project for orientation.
 
     Drops the verbose per-note link lists (keeps in/out counts) and trims
@@ -532,6 +533,13 @@ def project_compact(idx: dict, name: str, depth: int = 1, expand_archive: bool =
     fm_keys = set(idx["project_index"].get(name, []))
     folder_keys = set(idx.get("folder_project_index", {}).get(name, []))
     keys = sorted(fm_keys | folder_keys)
+    if folder:
+        # One sub-folder only (the way to open a folder that `fit_project` showed as a
+        # count), grouped one level below it.
+        under = f"projects/{name}/{folder}/"
+        keys = [k for k in keys if idx["notes"][k]["path"].startswith(under)]
+        depth = max(depth, folder.count("/") + 2)
+        expand_archive = expand_archive or folder == "archive" or folder.startswith("archive/")
 
     groups: dict[str, list[dict]] = defaultdict(list)
     for k in keys:
@@ -570,6 +578,50 @@ def project_compact(idx: dict, name: str, depth: int = 1, expand_archive: bool =
         "folder_only_count": len(folder_keys - fm_keys),
         "groups": out_groups,
     }
+
+
+def fit_project(result: dict, budget: int) -> dict:
+    """Collapse a project listing until it serialises within `budget` characters.
+
+    The largest listed folder becomes a count, one folder at a time. If the folder list
+    is itself too long, it is cut and a last entry says how many folders and notes
+    follow. Whatever was collapsed, `note` says how to open it — so a project of any
+    size answers in one result and never silently drops a folder.
+    """
+    def chars(o) -> int:
+        return len(json.dumps(o, separators=(",", ":"), default=str))
+    groups = result["groups"]
+    # Sizes are kept per folder and updated as folders collapse, so a project with
+    # thousands of folders is fitted in one pass rather than re-serialised each step.
+    sizes = [chars(g) + 1 for g in groups]
+    total = chars({**result, "groups": []}) + 400 + sum(sizes)
+    collapsed = False
+    for i in sorted((i for i, g in enumerate(groups) if "notes" in g),
+                    key=lambda i: -len(groups[i]["notes"])):
+        if total <= budget:
+            break
+        del groups[i]["notes"]
+        groups[i]["collapsed"] = True
+        total += chars(groups[i]) + 1 - sizes[i]
+        sizes[i] = chars(groups[i]) + 1
+        collapsed = True
+    if total > budget:                        # too many folders, even as counts
+        kept, used = [], total - sum(sizes) + 100
+        for g, n in zip(groups, sizes):
+            if used + n > budget:
+                break
+            kept.append(g)
+            used += n
+        rest = groups[len(kept):]
+        kept.append({"folder": "…", "more_folders": len(rest),
+                     "notes": sum(g["count"] for g in rest)})
+        result["groups"] = kept
+        collapsed = True
+    if collapsed:
+        result["note"] = ("Folders shown as a count did not fit in one result. Open one with "
+                          "vault_project(name=..., folder=\"<folder>\"), or search with "
+                          "vault_find / vault_semantic_search(folder=...).")
+    return result
 
 
 def cmd_project(args, idx):

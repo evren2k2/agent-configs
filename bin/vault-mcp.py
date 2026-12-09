@@ -19,6 +19,82 @@ ensure_venv()  # relaunch under ~/.venv if one exists (semantic-search deps live
 
 import vault
 
+# Every tool result stays under this many characters. Claude Code replaces a larger text
+# result with a preview and a file path (seen at 58.7 KB; the documented threshold is
+# 50,000 characters), and the agent then spends two or three more calls reading that file
+# back. A vault of any size must still answer in one inline result, so each tool collapses
+# what it can and says what it left out; `_fit` is the last line of defence for all.
+TOOL_BUDGET = 40_000
+MORE = "… "          # prefix of every "left out" marker
+
+
+def _dump(obj) -> str:
+    return json.dumps(obj, separators=(",", ":"), default=str, ensure_ascii=False)
+
+
+def _is_marker(x) -> bool:
+    return isinstance(x, str) and x.startswith(MORE)
+
+
+def shrink_json(obj, budget: int = TOOL_BUDGET):
+    """Shorten `obj` in place until it serialises within `budget` characters, keeping it
+    valid JSON. The largest list loses items from its end and gains a "… N more" entry —
+    a list with no long list inside it first, so entries go before whole groups. With no
+    list left to shorten, the longest string is cut and ends in "…"."""
+    for _ in range(500):
+        over = len(_dump(obj)) - budget
+        if over <= 0:
+            break
+        lists, strings = [], []
+
+        def walk(o, holder=None, key=None) -> bool:
+            if isinstance(o, list):
+                inner = False
+                for i, x in enumerate(o):
+                    inner = walk(x, o, i) or inner
+                if sum(1 for x in o if not _is_marker(x)) > 1:
+                    lists.append((not inner, len(_dump(o)), o))
+                    return True
+                return inner
+            if isinstance(o, dict):
+                inner = False
+                for k, v in o.items():
+                    inner = walk(v, o, k) or inner
+                return inner
+            if isinstance(o, str) and not _is_marker(o) and len(o) > 200 and holder is not None:
+                strings.append((len(o), holder, key))
+            return False
+
+        walk(obj)
+        if lists:
+            lst = max(lists, key=lambda e: (e[0], e[1]))[2]
+            prior = int(lst.pop()[len(MORE):].split()[0]) if _is_marker(lst[-1]) else 0
+            dropped = freed = 0
+            while len(lst) > 1 and freed < over:
+                freed += len(_dump(lst.pop())) + 1
+                dropped += 1
+            lst.append(f"{MORE}{prior + dropped} more")
+        elif strings:
+            n, holder, key = max(strings, key=lambda e: e[0])
+            holder[key] = holder[key][:max(200, n - over - 20)].rstrip() + "…"
+            if len(holder[key]) >= n:
+                break
+        else:
+            break
+    return obj
+
+
+def _fit(text: str, budget: int = TOOL_BUDGET) -> str:
+    """Last resort for any result: cut at a line end and say how much is not shown."""
+    if len(text) <= budget:
+        return text
+    cut = text.rfind("\n", 0, budget - 300)
+    if cut < budget // 2:
+        cut = budget - 300
+    return (text[:cut] + f"\n{MORE}[result cut: {len(text) - cut:,} of {len(text):,} characters not "
+            "shown. Narrow the request: a smaller limit, a folder or note scope, fewer checkpoints.]")
+
+
 def get_vault_root():
     return vault.vault_root()
 
@@ -108,7 +184,9 @@ class VaultMCPServer:
                                     "overview (counts instead of full link lists; frontmatter "
                                     "trimmed to type/status/tags). The archive/ sub-folder is "
                                     "collapsed to a count by default — pass expand_archive=true "
-                                    "to list it. Built for orientation: enumerate, then "
+                                    "to list it. A project too large for one result shows its "
+                                    "largest folders as counts too; open one with `folder`. "
+                                    "Built for orientation: enumerate, then "
                                     "vault_show / Read the few notes you need."),
                     "inputSchema": {
                         "type": "object",
@@ -121,6 +199,10 @@ class VaultMCPServer:
                                                       "higher descends further; 0 collapses all in-folder notes "
                                                       "into one '(root)' group (notes matched only by project: "
                                                       "frontmatter that live outside the folder stay under '(other)').")},
+                            "folder": {"type": "string",
+                                       "description": ("Optional: list only this sub-folder of the project "
+                                                       "(e.g. 'logs' or 'logs/exchange'), grouped one level "
+                                                       "below it. Use it to open a folder shown as a count.")},
                             "expand_archive": {"type": "boolean", "default": False,
                                                "description": ("By default the archive/ sub-folder is shown as a "
                                                                "one-line count ({folder, count, collapsed:true}) "
@@ -216,23 +298,39 @@ class VaultMCPServer:
         # Checkpoint reads open one known file — no index needed, so answer before
         # paying for a load/refresh (which on a cold server also builds the index).
         if name == "vault_checkpoint":
-            return self.tool_checkpoint(arguments)
+            return self._bounded(self.tool_checkpoint(arguments))
 
         # Ensure index is ready before any tool execution
         idx = self.ensure_index()
 
         if name == "vault_find":
-            return self.tool_find(idx, arguments)
+            res = self.tool_find(idx, arguments)
         elif name == "vault_project":
-            return self.tool_project(idx, arguments)
+            res = self.tool_project(idx, arguments)
         elif name == "vault_show":
-            return self.tool_show(idx, arguments)
+            res = self.tool_show(idx, arguments)
         elif name == "vault_links":
-            return self.tool_links(idx, arguments)
+            res = self.tool_links(idx, arguments)
         elif name == "vault_semantic_search":
-            return self.tool_semantic_search(idx, arguments)
+            res = self.tool_semantic_search(idx, arguments)
         else:
             return {"error": {"code": -32601, "message": f"Tool not found: {name}"}}
+        return self._bounded(res)
+
+    def _bounded(self, res: dict) -> dict:
+        """Keep every tool result under TOOL_BUDGET. JSON is shortened as JSON (lists
+        end in "… N more"); anything else, or anything still too long, is cut at a line
+        end with a note. A result that already fits is returned untouched."""
+        for block in res.get("content", []):
+            text = block.get("text")
+            if not isinstance(text, str) or len(text) <= TOOL_BUDGET:
+                continue
+            try:
+                text = _dump(shrink_json(json.loads(text)))
+            except ValueError:
+                pass
+            block["text"] = _fit(text)
+        return res
 
     def _call_capturing(self, fn, mock, idx, fallback):
         """Run a vault.cmd_* handler capturing stdout AND stderr. The handlers
@@ -267,7 +365,11 @@ class VaultMCPServer:
         name = args.get("name")
         depth = args.get("depth", 1)
         expand_archive = args.get("expand_archive", False)
-        result = vault.project_compact(idx, name, depth, expand_archive)
+        folder = (args.get("folder") or "").strip().strip("/") or None
+        result = vault.project_compact(idx, name, depth, expand_archive, folder)
+        # rtlgen's 781 notes were 193k characters and overflowed on every call: collapse
+        # the largest folders to counts until the listing fits one result.
+        result = vault.fit_project(result, TOOL_BUDGET - 500)
         # Minified: this payload is consumed by the model, so drop indent whitespace
         # to keep large projects parseable. (The CLI `project` text view is for humans.)
         return {

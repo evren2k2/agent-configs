@@ -308,10 +308,12 @@ DELTA_NOTE = ("Intent: {path} is the user's intent note (`## What this is` is pr
               "its section of intent.md citing the dN and copy the quote to "
               "archive/intent-provenance.md. Never edit an existing line of intent.md.")
 
-# Legacy ledger budget: a `### User Intent` ledger beyond this many chars is cut to its
-# newest items on read. 60k chars is ~15k tokens — large, but it fits one tool result
-# instead of overflowing to a file the agent then reads back in three more calls.
-DEFAULT_BUDGET = 60_000
+# Read budget: a ledger (`### User Intent`) or pending buffer (`### Intent delta`) beyond
+# this many chars is cut to its newest items on read, and the whole result is held to it.
+# It was 60k and applied to the legacy ledger only; Claude Code spills a text result over
+# 50,000 characters to a file, so reads of 58–131k (flop-theory's ledger, rtlgen's buffer)
+# still overflowed on every call and were read back in two or three more.
+DEFAULT_BUDGET = 40_000
 _LEDGER_ITEM_RE = re.compile(r"(?m)^(?=\d+\.\s)")
 
 
@@ -359,6 +361,31 @@ def budget_ledger(entry: str, room: int, project: str | None) -> str:
     return entry[:m.end()] + note + "\n" + "\n".join(kept) + "\n\n" + tail
 
 
+def budget_delta(entry: str, room: int, ctx: Path) -> str:
+    """Replace an oversized `### Intent delta` in `entry` with its newest items that fit
+    in `room` chars, plus a line saying how many are not shown and where they are."""
+    m = _DELTA_RE.search(entry)
+    body = delta_body(entry)
+    if not m or len(body) <= room:
+        return entry
+    items = delta_items(body)
+    kept: list[str] = []
+    used = 0
+    for it in reversed(items):
+        if used + len(it) + 3 > max(room, 0):
+            break
+        kept.insert(0, it)
+        used += len(it) + 3
+    p = project_of(ctx) or "<project>"
+    note = (f"(pending intent: {len(items)} items, {len(body):,} chars — the newest {len(kept)} "
+            f"shown; … {len(items) - len(kept)} older ones are not. They are in {ctx}; "
+            f"`checkpoint.py read --project {p} --budget 0` prints everything.)")
+    rest = entry[m.end():]
+    nxt = re.search(r"(?m)^###\s", rest)
+    tail = rest[nxt.start():] if nxt else ""
+    return entry[:m.end()] + note + "\n" + "\n".join("- " + k for k in kept) + "\n\n" + tail
+
+
 def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUDGET) -> str:
     """The text both `checkpoint.py read` and the vault_checkpoint MCP tool return.
 
@@ -397,10 +424,32 @@ def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUD
                        f"splices the full ledger back, `read --ledger` prints it.)\n" + "\n".join(kept))
             room -= len(gap) + 200
         picked[-1] = budget_ledger(newest, room, project_of(ctx))
+        # Delta mode: every entry carries the pending buffer forward, so older entries'
+        # copies are superseded; the newest keeps its newest items that fit.
+        for i in range(len(picked) - 1):
+            m = _DELTA_RE.search(picked[i])
+            if m and delta_body(picked[i]):
+                rest_i = picked[i][m.end():]
+                nxt = re.search(r"(?m)^###\s", rest_i)
+                picked[i] = (picked[i][:m.end()] + "(pending intent omitted: carried in the newest entry)\n\n"
+                             + (rest_i[nxt.start():] if nxt else ""))
+        older = sum(len(e) for e in picked[:-1])
+        newest = picked[-1]
+        fixed = older + (len(newest) - len(delta_body(newest))) + sum(len(h) for h in head)
+        picked[-1] = budget_delta(newest, budget - fixed - 800, ctx)
     out = head + [f"\n\n{SEP}\n\n".join(picked)]
     if gap:
         out.append(f"\n\n{'=' * 8} {GAP_BANNER}\n\n{INTENT_HEADING} (recovered)\n{gap}")
-    return "\n".join(out)
+    text = "\n".join(out)
+    if budget and len(text) > budget:
+        # Still too long (many entries, or long sections that are not intent): keep the
+        # END, where the newest entry is, cut at a line start, and say what is missing.
+        keep = text[-(budget - 400):]
+        keep = keep[keep.find("\n") + 1:]
+        text = (f"… [{len(text) - len(keep):,} of {len(text):,} chars not shown: the read was cut to "
+                f"fit one result, keeping the newest entry. Ask for fewer checkpoints (n=1), or "
+                f"`checkpoint.py read --budget 0` for everything.]\n" + keep)
+    return text
 
 
 # ------------------------------------------------------------------ repair

@@ -620,6 +620,10 @@ class HookDeliveryTests(unittest.TestCase):
             self.assertIn('vault_checkpoint(project="demo")', head)
             self.assertIn("projects/demo/intent.md, projects/demo/decisions/constraints.md", head)
             self.assertNotIn("procedure.md", head, "only files that exist are named")
+            self.assertIn("If the user is not here", head)
+            self.assertIn("do not rebuild and start nothing new", head,
+                          "the owner's rule: the rebuild waits for them, or idle compaction can loop")
+            self.assertIn("When the user's next message arrives, rebuild before anything else", head)
         self.assertNotIn("COMPACTED", self.start("project", stdin='{"source":"startup"}'))
         self.assertNotIn("COMPACTED", self.start("global", stdin='{"source":"compact"}'))
 
