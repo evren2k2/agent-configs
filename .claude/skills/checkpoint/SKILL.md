@@ -95,10 +95,63 @@ ledger item is accounted for. When the user says it is done: strip the review bl
 `intent.md`, move the draft with the dictations to `archive/intent-provenance.md`, and
 write the next-session brief (intent-versus-code check) into the project's tracker.
 
+## Projects with a node tree: the checkpoint is a cursor
+
+A project whose vault folder has `tree/` keeps its open work as a tree of small node notes,
+one per topic (`bin/tree.py` has the design). Work there is not serial: the user moves
+between topics and comes back. So the checkpoint does not carry the project; it says
+**which nodes you were in and what was in flight**, and a topic set aside costs nothing
+until someone returns to it.
+
+**Before you write the checkpoint**, put things where the next rebuild of the topic finds them:
+
+1. **State goes in the node.** Overwrite the `## State` section of each node you worked in
+   (what is done, what is next). Move anything settled into `## Settled so far`, anything
+   dropped into `## Ruled out`. A node over its budget (6,000 characters) splits: move a
+   group of open items into a child node and leave one line pointing at it.
+2. **A standing statement of the user's goes in the node it belongs to**, as one line in
+   your words plus a citation of theirs: `said 2026-03-04 14:21:07` (the time of the entry
+   in the message log, `projects/<p>/said/`). Mark the line *unconfirmed* until the user
+   has read it back. Do not copy the quote: the rebuild prints what a node cites. Older
+   projects also have a numbered record in the checkpoint; cite those as `ledger 23`.
+3. **Something that fits no node** gets a new node under the right parent, or a line in the
+   root if it holds for every topic.
+
+Then write, naming the node or nodes:
+
+```bash
+python3 ~/.agent-configs/bin/checkpoint.py write --project <project> --node cache-design --node rollout <<'EOF'
+## Checkpoint — YYYY-MM-DD HH:MM (one-line topic)
+
+**CWD:** /path/to/repo
+
+### Current Goal
+[what you were in the middle of — one or two lines]
+
+### Progress
+[only what is in flight and not yet in a node: an uncommitted change, a job still running]
+
+### Open / Blocked
+[what the next session must do first]
+EOF
+```
+
+The entry holds nothing the nodes hold: no `### User Intent`, no recap of the topic. The
+write refuses without `--node`, tells you when a named node was not touched since the last
+checkpoint, and lists the user's messages since then that no node cites. Read that list: a
+decision, a constraint or a want that outlives the session must be filed (step 2) before you
+stop; a yes, a go-ahead or a question needs nothing.
+
+**Reading.** `vault_checkpoint(project=…)` returns the whole rebuild for the nodes the
+checkpoint names: each node on the path from the root, the user's words those nodes cite,
+what was in flight, and what the user typed since. Do not also read the node files. To pick
+up a different topic, `vault_checkpoint(project=…, node="<id>")`; to see one cited piece,
+`items="23, 2026-03-04 14:21"`.
+
 ## Writing — one call, not four
 
 Pipe the entry body to `checkpoint.py write`. It appends, carries the intent ledger
-forward, trims to the last 5, and snapshots the entry to `timeline.md` in one process:
+forward, trims to the last 5, and snapshots the entry to the timeline (the newest file in `timeline/`) in one process:
 
 ```bash
 cat <<'EOF' | python3 ~/.agent-configs/bin/checkpoint.py write --project <project>
@@ -164,7 +217,7 @@ changes the retention count; `--no-timeline` skips the timeline snapshot;
 `--no-carry` suppresses the automatic intent carry-forward (you almost never want
 this — use it only when you are deliberately rewriting the ledger in full).
 
-Keep the section names above verbatim. `bin/checkpoint.py` derives `timeline.md`'s
+Keep the section names above verbatim. `bin/checkpoint.py` derives the timeline's
 digest by matching `### Current Goal`, `### Progress`, `### Key Decision` and
 `### Open` as literal prefixes; renaming them degrades every future timeline entry
 to "(no notable details)".
@@ -244,7 +297,7 @@ and is the only implementation of it.
 `hooks/update-timeline.sh` calls it so checkpoints still written with the Write/Edit
 tools also reach the timeline; `vault_checkpoint` calls it to read.
 
-`working-context.md` is a circular buffer of 5; `timeline.md` is append-only and keeps
+`working-context.md` is a circular buffer of 5; the timeline (`timeline/`, a new file every 20,000 characters) is append-only and keeps
 a 2-line digest of every checkpoint ever written. **Neither is a durable store of
 intent on its own** — the digest is far too lossy, and the buffer drops the 6th-oldest
 entry. Intent survives because the ledger is carried forward into the newest entry,

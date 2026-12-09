@@ -76,7 +76,7 @@ cat <<'EOF' | python3 ~/.agent-configs/bin/checkpoint.py write --project <projec
 EOF
 ```
 
-That one call carries the ledger, inserts the record separator, trims to the last five, and appends a digest to the project's append-only `timeline.md`. Never let the agent append to `working-context.md` by hand: an entry written that way lost the ledger in a real session, and the next session acted without your instructions. Two defences now cover that path: `vault_checkpoint` prints a **LEDGER GAP** banner with the dropped items when the newest entry did not carry them, and a hook on the shell tool runs `checkpoint.py repair` whenever a command touches a `working-context.md`.
+That one call carries the ledger, inserts the record separator, trims to the last five, and appends a digest to the project's append-only timeline (`timeline/`, a new file every 20,000 characters). Never let the agent append to `working-context.md` by hand: an entry written that way lost the ledger in a real session, and the next session acted without your instructions. Two defences now cover that path: `vault_checkpoint` prints a **LEDGER GAP** banner with the dropped items when the newest entry did not carry them, and a hook on the shell tool runs `checkpoint.py repair` whenever a command touches a `working-context.md`.
 
 ### Your intent has its own file
 

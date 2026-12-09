@@ -152,7 +152,7 @@ class ToolDiscoveryTests(VaultMCPCase):
         this schema, so a missing property makes the documented call unmakeable."""
         (res,) = self.rpc(("tools/list", {}))
         schema = next(t for t in res["tools"] if t["name"] == "vault_checkpoint")["inputSchema"]
-        self.assertEqual(set(schema["properties"]), {"project", "n", "headers"})
+        self.assertEqual(set(schema["properties"]), {"project", "n", "headers", "node", "items"})
         self.assertFalse(schema.get("required"),
                          "project must stay optional — omitting it reads agent/working-context.md")
 

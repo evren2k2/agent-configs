@@ -10,7 +10,6 @@ description: Use when taking notes, recalling context, building connections, or 
 - A non-obvious solution is found worth preserving
 - Cross-domain connections surface
 - Starting work on a topic that may have prior vault context
-- End of a meaningful work session (session log)
 - Before `/compact` (pre-compact checkpoint)
 - User mentions the vault, notes, or Obsidian
 
@@ -33,7 +32,7 @@ The vault is Claude's **external brain** — persistent, cross-session memory wh
 ├── library/     Atomic reference notes, papers, tools.
 ├── personal/    Goals, journal, personal context.
 └── agent/       Agent's own synthesis, connections, open questions.
-    ├── session-log.md      Running log (append-only)
+    ├── session-log.md      Retired running log (kept as a record, no longer appended to)
     ├── open-questions.md   Unresolved questions (append-only)
     ├── connections.md      Cross-domain links (append-only)
     └── instincts.yaml      Disposition staging queue (bin/instincts.py; capped)
@@ -115,24 +114,6 @@ Vault audit / quality checks → load the `obsidian-audit` skill instead.
 
 ---
 
-## Session Log Pattern
-
-At the end of meaningful sessions, append to `agent/session-log.md`:
-
-```markdown
-## YYYY-MM-DD
-**Worked on:** [brief description]
-**What worked:** [approaches that succeeded, with evidence]
-**What failed:** [approaches that didn't work, and why]
-**Key decisions:** [decisions made and rationale]
-**Open:** [unresolved items]
-**Connections:** [[note1]] ← [[note2]] [brief link description]
-```
-
-**Skip the log** if the session was trivial (quick Q&A, simple edit).
-
----
-
 ## Connection-Building
 
 When writing a note, always ask: **"What other notes does this connect to?"**
@@ -174,7 +155,7 @@ A queued disposition does nothing until it is promoted. Promotion routes on scop
 
 ## Pre-Compact Checkpoint
 
-Before any `/compact`: ensure in-progress notes are written; capture current task state, key paths, and next steps in the session log or a quick `inbox/` note; use a descriptive compact summary (`/compact Focus on implementing X next`).
+Before any `/compact`: ensure in-progress notes are written; capture current task state, key paths, and next steps in a checkpoint or a quick `inbox/` note; use a descriptive compact summary (`/compact Focus on implementing X next`).
 
 **Survives:** CLAUDE.md, tasks, memory files, git state, disk files. **Lost:** intermediate reasoning, file contents read, conversation history.
 
@@ -189,7 +170,7 @@ Use the native **vault MCP tools** as your primary retrieval interface — they 
 3. **Follow links**: `vault_links(note=<note>)` to find adjacent context.
 4. **Read content**: Only `read_file` the 1-3 notes that look most relevant.
 
-Fall back to **grep** only for full-text patterns inside note bodies. Also check `agent/session-log.md` (past work) and `agent/open-questions.md` (unresolved items).
+Fall back to **grep** only for full-text patterns inside note bodies. Also check `agent/open-questions.md` (unresolved items).
 
 ---
 

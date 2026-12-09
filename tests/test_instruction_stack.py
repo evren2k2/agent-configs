@@ -636,8 +636,12 @@ class HookDeliveryTests(unittest.TestCase):
 
     def test_one_reminder_text_feeds_every_channel(self):
         text = (REPO / "hooks/reflect-reminder.txt").read_text(encoding="utf-8")
-        for needle in ("SESSION LOG", "KNOWLEDGE CHECK", "DISPOSITION CHECK", "seen --match"):
+        for needle in ("KNOWLEDGE CHECK", "DISPOSITION CHECK", "seen --match"):
             self.assertIn(needle, text)
+        # The session log was written 47 times and read back never in a month of transcripts;
+        # the owner dropped it on 2026-12-09. Nothing may ask an agent to write one again.
+        self.assertNotIn("session log", text.lower())
+        self.assertNotIn("session-log", text)
         for rel in ("hooks/session-stop.sh", "hooks/validate-vault-write.sh", "bin/checkpoint.py"):
             self.assertIn("reflect-reminder.txt", (REPO / rel).read_text(encoding="utf-8"), rel)
 

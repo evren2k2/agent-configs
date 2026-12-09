@@ -147,18 +147,8 @@ Every note MUST contain at least one `[[wikilink]]` to a related note. Orphaned 
 
 **Link to concepts, not parents.** No `_index.md` hub files. Cross-project links are the highest-value connections. A note should link to 1-3 related notes max — forced links degrade signal.
 
-## Session Log
-Append to `~/obsidian_notes/agent/session-log.md` at the end of sessions that produced meaningful work. Skip trivial Q&A sessions.
-
-```markdown
-## YYYY-MM-DD
-**Worked on:** [brief description]
-**What worked:** [approaches that succeeded, with evidence]
-**What failed:** [approaches that didn't work, and why]
-**Key decisions:** [decisions made and rationale]
-**Open:** [unresolved items, if any]
-**Connections:** [[note1]] ← [[note2]] [brief description of link]
-```
+## Session Log (retired)
+Do not append to a session log. `agent/session-log.md` was written at the end of sessions until 2026-12-09 and was almost never read back (47 appends, no reads, in a month of transcripts); it is kept as a record and can be searched. What a session learned goes where it will be found: a fact about a system in a project note (`implementation/`), the state of a topic and what was ruled out in its tree node or the checkpoint.
 
 ## Connections
 Append to `~/obsidian_notes/agent/connections.md` only for genuine cross-domain links — not forced.

@@ -3,7 +3,7 @@
 
 WHY A SCRIPT AND NOT A SEQUENCE OF AGENT TOOL CALLS
     Appending an entry, trimming to the last N, and snapshotting the entry to
-    timeline.md share one input and need no model decision between them: the body
+    the timeline share one input and need no model decision between them: the body
     is already composed by the caller, "keep the last N" is a fixed rule, and the
     project name comes from the caller. Done as agent tool calls that is four
     full-context round trips (read, append, re-read, rewrite); done here it is
@@ -11,7 +11,7 @@ WHY A SCRIPT AND NOT A SEQUENCE OF AGENT TOOL CALLS
 
     Corollary worth knowing: a write performed here does NOT fire Claude Code's
     PostToolUse Write|Edit hooks, so `hooks/update-timeline.sh` would never see it.
-    That is why `write` appends to timeline.md itself rather than relying on the
+    That is why `write` appends to the timeline itself rather than relying on the
     hook. The hook remains for checkpoints still written with the Write/Edit tools.
 
 THE ---CHECKPOINT--- PARSER LIVES HERE AND NOWHERE ELSE
@@ -26,6 +26,9 @@ DOCUMENT SHAPE
 
 USAGE
     checkpoint.py write  --project NAME [--keep 5] [--no-timeline]   # body on stdin
+                         [--node ID ...]     # tree mode (bin/tree.py): the cursor
+    checkpoint.py read   --project NAME --node ID        # tree mode: rebuild another topic
+    checkpoint.py read   --project NAME --items 23,32    # named pieces of the record
     checkpoint.py read   --project NAME [-n 1] [--headers]   # flags a dropped ledger
     checkpoint.py repair --project NAME                       # hand-edited file -> sound
     checkpoint.py list
@@ -74,8 +77,48 @@ def project_of(path: Path) -> str | None:
 
 
 def timeline_path(ctx: Path) -> Path:
-    """timeline.md sits beside working-context.md for a project, else at vault root."""
+    """The single-file timeline used before it was split: beside working-context.md
+    for a project, else at vault root. No longer written to; kept as it is and still
+    consulted by `repair` so an entry it already holds is not snapshotted again."""
     return ctx.parent / "timeline.md" if project_of(ctx) else vault_root() / "timeline.md"
+
+
+# The timeline is split by SIZE, not by the calendar: a file is closed once it reaches this
+# many characters and the next digest starts a new one, named by the day it starts. A busy
+# week and a quiet season then give files of the same size (rtlgen's single file grew by
+# 113k characters in one month and by 300 in another), and no file grows with the age of
+# the project.
+TIMELINE_SEGMENT = 20_000
+
+
+def _segment_key(f: Path):
+    m = re.match(r"(\d{4}-\d{2}(?:-\d{2})?)(?:-(\d+))?$", f.stem)
+    return (m.group(1), int(m.group(2) or 0)) if m else (f.stem, 0)
+
+
+def timeline_files(ctx: Path) -> list[Path]:
+    """The split timeline's files, oldest first."""
+    return sorted((ctx.parent / "timeline").glob("*.md"), key=_segment_key)
+
+
+def timeline_segment(ctx: Path, today: str) -> Path:
+    """The file a digest is appended to: the newest one while it is under
+    TIMELINE_SEGMENT, else a new timeline/YYYY-MM-DD.md (-2, -3 … within one day)."""
+    files = timeline_files(ctx)
+    if files and files[-1].stat().st_size < TIMELINE_SEGMENT:
+        return files[-1]
+    d, k = ctx.parent / "timeline", 1
+    while True:
+        f = d / (f"{today}.md" if k == 1 else f"{today}-{k}.md")
+        if not f.exists():
+            return f
+        k += 1
+
+
+def timeline_seen(ctx: Path) -> str:
+    """Every digest recorded so far: the split files plus the old single file."""
+    files = timeline_files(ctx) + [timeline_path(ctx)]
+    return "\n".join(f.read_text(encoding="utf-8") for f in files if f.is_file())
 
 
 # ------------------------------------------------------------------ the parser
@@ -430,7 +473,67 @@ def budget_delta(entry: str, room: int, ctx: Path) -> str:
     return entry[:m.end()] + note + "\n" + "\n".join("- " + k for k in kept) + "\n\n" + tail
 
 
-def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUDGET) -> str:
+# ------------------------------------------------------------------ tree mode
+# A project whose folder holds a node tree (`tree/`, see bin/tree.py) is rebuilt by TOPIC:
+# the checkpoint is a cursor (which nodes, what was in flight) and the read returns the
+# nodes on the path, the owner's words they cite, and nothing that belongs to another
+# topic. `write` stamps the cursor into the entry as two lines under its header.
+_NODES_RE = re.compile(r"(?m)^\*\*Nodes:\*\*[ \t]*(.*)\n?")
+_WRITTEN_RE = re.compile(r"(?m)^\*\*Written:\*\*[ \t]*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[ \t]*\n?")
+
+
+def tree_mode(ctx: Path) -> bool:
+    import tree
+    return bool(tree.load(ctx))
+
+
+def entry_cursor(entry: str) -> list[str]:
+    m = _NODES_RE.search(entry)
+    return [x.strip() for x in m.group(1).split(",") if x.strip()] if m else []
+
+
+def entry_written(entry: str) -> str | None:
+    m = _WRITTEN_RE.search(entry)
+    return m.group(1) if m else None
+
+
+def without_intent(entry: str) -> str:
+    """The entry minus its `### User Intent` section: what the agent wrote as state."""
+    m = _INTENT_RE.search(entry)
+    if not m:
+        return entry
+    rest = entry[m.end():]
+    nxt = re.search(r"(?m)^###\s", rest)
+    return entry[:m.start()] + (rest[nxt.start():] if nxt else "")
+
+
+def ledger_map(entry: str) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for it in ledger_items(intent_body(entry)):
+        out[int(re.match(r"\d+", it).group(0))] = it
+    return out
+
+
+def render_items(ctx: Path, entries: list[str], items: str, budget: int = DEFAULT_BUDGET) -> str:
+    """Named pieces of the record: legacy item numbers and message-log times."""
+    import tree
+    stamps = tree.said_cites("said " + items.replace(",", ", said "))
+    rest = items
+    for s_ in stamps:
+        rest = rest.replace(s_, " ")
+    nums = tree.ledger_cites("ledger " + ", ".join(re.findall(r"\d+(?:\s*(?:to|–|-)\s*\d+)?", re.sub(r"said", " ", rest))))
+    blocks, missing = tree.quotes(ctx, ledger_map(entries[-1]), nums, stamps)
+    kept, left = tree._fit(blocks, budget - 400)
+    out = "\n\n".join(kept) if kept else "(nothing found)"
+    if left:
+        out += f"\n\n… {left} more did not fit in one result: ask for fewer at a time."
+    if missing:
+        out += "\n\nNot found: " + ", ".join(missing)
+    return out
+
+
+def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUDGET,
+                node: str | None = None, items: str | None = None) -> str:
     """The text both `checkpoint.py read` and the vault_checkpoint MCP tool return.
 
     One renderer, so a defence added here protects every reader. Appends the
@@ -439,6 +542,15 @@ def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUD
     mode it points at intent.md instead. An oversized legacy ledger is cut to the
     budget rather than overflowing the tool result.
     """
+    if items:
+        return render_items(ctx, entries, items, budget or DEFAULT_BUDGET)
+    if (n == 1 or node) and tree_mode(ctx):
+        import tree
+        newest = entries[-1]
+        return tree.render(ctx, label=project_of(ctx) or "agent", header=entry_header(newest),
+                           state=without_intent(newest), ledger=ledger_map(newest),
+                           cursor=entry_cursor(newest), written=entry_written(newest),
+                           node=node, budget=budget or DEFAULT_BUDGET)
     picked = list(entries[-n:] if n > 0 else entries)
     delta = delta_mode(ctx)
     head = []
@@ -632,11 +744,11 @@ def timeline_lines(entry: str) -> tuple[str, str]:
 
 
 def append_timeline(ctx: Path, entry: str, stamp: str | None = None) -> Path:
-    """Append the 2-line digest of `entry` to the timeline beside `ctx`."""
-    tl = timeline_path(ctx)
+    """Append the 2-line digest of `entry` to the current timeline file beside `ctx`."""
     project = project_of(ctx)
     today = date.today().isoformat()
     stamp = stamp or f"{today} {time.strftime('%H:%M')}"
+    tl = timeline_segment(ctx, today)
 
     if not tl.exists():
         tl.parent.mkdir(parents=True, exist_ok=True)
@@ -648,8 +760,11 @@ def append_timeline(ctx: Path, entry: str, stamp: str | None = None) -> Path:
             fm.append(f"project: {project}")
         fm += [
             "---", "",
-            "# Project Timeline", "",
-            "Permanent record of all working-context checkpoints. Append-only — never edited.",
+            f"# Project Timeline, from {today}", "",
+            "Permanent record of working-context checkpoints. Append-only — never edited. A new",
+            f"file starts when this one reaches {TIMELINE_SEGMENT:,} characters; earlier and later ones are",
+            "the sibling files" + (", and what came before the split is `../timeline.md`."
+                                   if timeline_path(ctx).is_file() else "."),
             "",
         ]
         _atomic_write_text(tl, "\n".join(fm))
@@ -675,7 +790,7 @@ status: active
 # {title} — Working Context
 
 Checkpoints follow, newest last. Written by `bin/checkpoint.py`, which keeps the
-last {keep}; `timeline.md` keeps every one permanently.
+last {keep}; the files in `timeline/` keep every one permanently.
 """
 
 
@@ -702,6 +817,28 @@ def cmd_write(args) -> int:
     if not body.lstrip().startswith("## Checkpoint"):
         body = (f"## Checkpoint — {date.today().isoformat()} "
                 f"{time.strftime('%H:%M')}\n\n{body}")
+
+    # Tree mode: the entry is a cursor. It must name the node(s) the work was in, and is
+    # stamped with the time, which is what "typed since the checkpoint" is measured from.
+    in_tree = tree_mode(ctx)
+    prev_written = entry_written(entries[-1]) if entries else None
+    cursor: list[str] = []
+    if in_tree:
+        import tree
+        nodes = tree.load(ctx)
+        cursor = [x.strip() for a in (getattr(args, "node", None) or []) for x in a.split(",") if x.strip()] \
+            or entry_cursor(body)
+        bad = [c for c in cursor if c not in nodes]
+        if not cursor or bad:
+            print("checkpoint: NOT written. This project is rebuilt by topic from its node tree, so "
+                  "the checkpoint has to name the node(s) you were working in: add `--node <id>` "
+                  "(repeat it for more than one)." + (f" Not a node: {', '.join(bad)}." if bad else "")
+                  + f" Nodes: {tree.menu(nodes)}.", file=sys.stderr)
+            return 2
+        body = _WRITTEN_RE.sub("", _NODES_RE.sub("", body)).lstrip()
+        first, _, rest_body = body.partition("\n")
+        body = (f"{first}\n\n**Nodes:** {', '.join(cursor)}\n"
+                f"**Written:** {date.today().isoformat()} {time.strftime('%H:%M:%S')}\n\n{rest_body.lstrip()}")
 
     # The state an entry adds is capped where it is written. A checkpoint says where the
     # work stopped and points at the notes and files that hold the rest; a long one is
@@ -739,6 +876,16 @@ def cmd_write(args) -> int:
 
     if not args.no_timeline:
         print(f"timeline updated:   {append_timeline(ctx, body)}")
+    if in_tree:
+        # Checked here, where the agent reads the output anyway: a topic's state belongs in
+        # its node (overwritten there), and a standing statement of the owner's in a node.
+        for c in tree.stale(ctx, cursor, prev_written):
+            print(f"note: {tree.TREE_DIR}/{c}.md has not changed since the previous checkpoint. A topic's "
+                  f"state goes in its node's State section, where the next rebuild of that topic "
+                  f"finds it; this entry should hold only what is in flight.")
+        swept = tree.sweep(ctx, prev_written)
+        if swept:
+            print(swept)
     # A checkpoint is the natural moment to reflect, and the agent reads this output
     # anyway: the reminder costs no extra turn here (it used to ride on a Stop hook,
     # which did). Sessions that write to the vault only through the shell never trip
@@ -769,7 +916,8 @@ def cmd_read(args) -> int:
         print(intent_body(entries[-1]) or "(no User Intent ledger in the newest checkpoint)")
         return 0
 
-    print(render_read(ctx, entries, args.n, budget=getattr(args, "budget", DEFAULT_BUDGET)))
+    print(render_read(ctx, entries, args.n, budget=getattr(args, "budget", DEFAULT_BUDGET),
+                      node=getattr(args, "node", None), items=getattr(args, "items", None)))
     return 0
 
 
@@ -878,8 +1026,7 @@ def cmd_repair(args) -> int:
     preamble, entries = split_document(fixed)
 
     if entries and not args.no_timeline:
-        tl = timeline_path(ctx)
-        seen = tl.read_text(encoding="utf-8") if tl.exists() else ""
+        seen = timeline_seen(ctx)
         for e in entries:
             h = entry_header(e)
             if h != "(no header)" and h not in seen:
@@ -909,6 +1056,8 @@ def main() -> int:
     w.add_argument("--no-carry", action="store_true",
                    help="do not carry the previous checkpoint's User Intent ledger "
                         "forward (only when deliberately rewriting it in full)")
+    w.add_argument("--node", action="append",
+                   help="tree mode: the node(s) this checkpoint was written in (repeatable)")
     w.set_defaults(fn=cmd_write)
 
     r = sub.add_parser("read", help="print the last N checkpoints verbatim")
@@ -919,6 +1068,8 @@ def main() -> int:
                    help="print the newest checkpoint's full legacy User Intent ledger only")
     r.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
                    help=f"chars; an oversized legacy ledger is cut to fit (default {DEFAULT_BUDGET}, 0 = no cut)")
+    r.add_argument("--node", help="tree mode: rebuild this topic instead of the checkpoint's")
+    r.add_argument("--items", help="named pieces of the record only, e.g. '23, 32-34, 2026-12-09 15:44'")
     r.set_defaults(fn=cmd_read)
 
     mg = sub.add_parser("migrate", help="draft projects/<p>/intent.md from the legacy ledger "

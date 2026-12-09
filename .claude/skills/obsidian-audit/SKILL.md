@@ -136,7 +136,7 @@ find ~/obsidian_notes -name "*.md" -not -path "*/.obsidian/*" -not -path "*/.git
 
 ### 10. Stale Content & Inbox Hygiene
 
-Check `agent/session-log.md` (open items >2 weeks unresolved?), `agent/open-questions.md` (answered or no longer relevant?), `inbox/` (items >2 weeks unprocessed?).
+Check `agent/open-questions.md` (answered or no longer relevant?), `inbox/` (items >2 weeks unprocessed?).
 
 **Flag:** Stale open questions, unprocessed inbox items, outdated log entries.
 

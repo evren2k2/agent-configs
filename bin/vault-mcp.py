@@ -274,7 +274,12 @@ class VaultMCPServer:
                                     "reason to Read that file or to delegate the read "
                                     "to a subagent. Omit `project` for the unscoped "
                                     "agent/working-context.md. Pass headers=true for a "
-                                    "one-line-per-checkpoint index."),
+                                    "one-line-per-checkpoint index. A project with a node "
+                                    "tree is rebuilt by topic: the result is the tree "
+                                    "nodes the checkpoint was written in (root first), the "
+                                    "owner's words they cite, what was in flight and what "
+                                    "the owner typed since; pass `node` to rebuild another "
+                                    "topic, `items` to print named pieces of the record."),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -283,6 +288,10 @@ class VaultMCPServer:
                                                         "Omit for agent/working-context.md.")},
                             "n": {"type": "integer", "default": 1,
                                   "description": "How many checkpoints, newest last. 0 = all."},
+                            "node": {"type": "string",
+                                     "description": "Tree projects: the id of the node (topic) to rebuild instead of the checkpoint's own."},
+                            "items": {"type": "string",
+                                      "description": "Only these pieces of the owner's record: item numbers and/or message-log times, e.g. '23, 32-34, 2026-12-09 15:44'."},
                             "headers": {"type": "boolean", "default": False,
                                         "description": "Return only checkpoint headers, one per line."}
                         }
@@ -422,7 +431,9 @@ class VaultMCPServer:
 
         # One renderer for the CLI and the tool: the ledger-gap defence lives there.
         return {"content": [{"type": "text",
-                             "text": cp.render_read(ctx, entries, n if n else 0)}]}
+                             "text": cp.render_read(ctx, entries, n if n else 0,
+                                                    node=args.get("node") or None,
+                                                    items=args.get("items") or None)}]}
 
     def _ensure_semantic(self, idx):
         """Load the embedding model + vector store once per process. Returns

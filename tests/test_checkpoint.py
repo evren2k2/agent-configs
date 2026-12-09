@@ -141,10 +141,36 @@ class PathTests(VaultTempCase):
         self.assertEqual(cp.project_of(self.ctx), "demo")
         self.assertIsNone(cp.project_of(self.vault / "agent" / "working-context.md"))
 
-    def test_timeline_beside_project_else_root(self):
+    def test_old_single_file_timeline_beside_project_else_root(self):
         self.assertEqual(cp.timeline_path(self.ctx), self.ctx.parent / "timeline.md")
         agent_ctx = self.vault / "agent" / "working-context.md"
         self.assertEqual(cp.timeline_path(agent_ctx), self.vault / "timeline.md")
+
+    def test_a_new_timeline_file_is_named_by_its_first_day_beside_the_context(self):
+        self.assertEqual(cp.timeline_segment(self.ctx, "2026-12-09"),
+                         self.ctx.parent / "timeline" / "2026-12-09.md")
+        agent_ctx = self.vault / "agent" / "working-context.md"
+        self.assertEqual(cp.timeline_segment(agent_ctx, "2026-12-09"),
+                         self.vault / "agent" / "timeline" / "2026-12-09.md")
+
+    def test_the_timeline_is_split_by_size_not_by_the_calendar(self):
+        """A file takes digests until it reaches TIMELINE_SEGMENT, whatever the dates; then
+        the next digest starts a new file, a second one on the same day if need be."""
+        d = self.ctx.parent / "timeline"
+        d.mkdir()
+        (d / "2026-01-05.md").write_text("x" * (cp.TIMELINE_SEGMENT + 1))
+        (d / "2026-03-02.md").write_text("small")
+        self.assertEqual(cp.timeline_segment(self.ctx, "2026-12-09"), d / "2026-03-02.md")   # months later, same file
+        (d / "2026-03-02.md").write_text("x" * cp.TIMELINE_SEGMENT)
+        self.assertEqual(cp.timeline_segment(self.ctx, "2026-12-09"), d / "2026-12-09.md")
+        (d / "2026-12-09.md").write_text("x" * cp.TIMELINE_SEGMENT)
+        self.assertEqual(cp.timeline_segment(self.ctx, "2026-12-09"), d / "2026-12-09-2.md")
+        (d / "2026-12-09-2.md").write_text("small")
+        self.assertEqual(cp.timeline_segment(self.ctx, "2026-12-09"), d / "2026-12-09-2.md")
+        for k in range(3, 12):                                    # -10 sorts after -9, not after -1
+            (d / f"2026-12-09-{k}.md").write_text("x" * cp.TIMELINE_SEGMENT if k < 11 else "small")
+        (d / "2026-12-09-2.md").write_text("x" * cp.TIMELINE_SEGMENT)
+        self.assertEqual(cp.timeline_segment(self.ctx, "2026-12-09"), d / "2026-12-09-11.md")
 
 
 class WriteTests(VaultTempCase):
@@ -211,9 +237,13 @@ class WriteTests(VaultTempCase):
 
 
 class TimelineTests(VaultTempCase):
+    def segment(self) -> Path:
+        from datetime import date
+        return cp.timeline_segment(self.ctx, date.today().isoformat())
+
     def test_write_appends_to_timeline(self):
         self.write(entry("tracked"), timeline=True)
-        tl = self.ctx.parent / "timeline.md"
+        tl = self.segment()
         self.assertTrue(tl.exists())
         text = tl.read_text()
         self.assertIn("tags: [agent_util, timeline]", text)
@@ -224,7 +254,7 @@ class TimelineTests(VaultTempCase):
         for i in range(7):
             self.write(entry(f"n{i}"), keep=2, timeline=True)
         ctx_text = self.ctx.read_text()
-        tl_text = (self.ctx.parent / "timeline.md").read_text()
+        tl_text = self.segment().read_text()
         self.assertNotIn("(n0)", ctx_text)      # trimmed out of the circular buffer
         self.assertIn("(n0)", tl_text)          # but preserved permanently
         self.assertIn("(n6)", tl_text)
@@ -236,6 +266,36 @@ class TimelineTests(VaultTempCase):
             file = str(self.ctx)
         self.assertEqual(cp.cmd_timeline(A), 0)
         self.assertFalse((self.ctx.parent / "timeline.md").exists())
+        self.assertFalse((self.ctx.parent / "timeline").exists())
+
+    def test_an_existing_single_file_timeline_is_left_as_it_is(self):
+        """New digests go to the month's file; the file from before the split is not
+        appended to, rewritten or moved (the owner: help future files, do not go back
+        and modify past ones)."""
+        old = self.ctx.parent / "timeline.md"
+        old.write_text("# Project Timeline\n\n## 2026-01-01\n- 2026-01-01 09:00\n  old digest\n")
+        before = old.read_text()
+        self.write(entry("after-the-split"), timeline=True)
+        self.assertEqual(old.read_text(), before)
+        seg = self.segment().read_text()
+        self.assertIn("(after-the-split)", seg)
+        self.assertNotIn("old digest", seg)
+        self.assertIn("../timeline.md", seg)             # the segment says where earlier months are
+
+    def test_repair_does_not_repeat_a_digest_the_old_file_already_holds(self):
+        self.write(entry("known"), timeline=False)
+        header = cp.entry_header(cp.split_document(self.ctx.read_text())[1][-1])
+        (self.ctx.parent / "timeline.md").write_text(f"# Project Timeline\n- x\n  {header}\n")
+
+        class A:
+            project, keep, no_timeline = "demo", 5, False
+        from io import StringIO
+        out, sys.stdout = sys.stdout, StringIO()
+        try:
+            cp.cmd_repair(A)
+        finally:
+            sys.stdout = out
+        self.assertFalse(self.segment().exists())
 
     def test_cmd_timeline_is_a_noop_for_a_missing_file(self):
         class A:
@@ -432,7 +492,9 @@ class RepairTests(unittest.TestCase):
         _, entries = cp.split_document(ctx.read_text(encoding="utf-8"))
         self.assertEqual(len(entries), 2)                  # trimmed to keep=2
         self.assertIn("manager", entries[-1])              # ledger survived the trim
-        tl = (vault / "projects" / "demo" / "timeline.md").read_text(encoding="utf-8")
+        segs = list((vault / "projects" / "demo" / "timeline").glob("*.md"))
+        self.assertEqual(len(segs), 1)                     # one file: both digests fit in it
+        tl = segs[0].read_text(encoding="utf-8")
         self.assertIn("2026-09-20 (morning)", tl)          # the dropped entry reached the timeline
         self.assertIn("2026-09-21 04:45", tl)
 
