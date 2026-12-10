@@ -1,6 +1,6 @@
 ---
 name: checkpoint
-description: Use when context is getting heavy, at natural breakpoints between subtasks, or when the user asks to checkpoint — writes the agent's full working context, and the full record of what the user asked for, to a recoverable file before compaction
+description: Use when context is getting heavy, at natural breakpoints between subtasks, or when the user asks to checkpoint — writes where the work stopped, what the next agent must read, and what the user asked for, to a recoverable file before compaction
 ---
 
 # Checkpoint
@@ -20,6 +20,15 @@ job is to answer four questions in this order:
 Question 1 is the one that decays fastest and matters most. Progress can be
 re-derived from the repo; intent cannot be re-derived from anything.
 
+## Which section applies
+
+Three kinds of project, told apart by what the project's vault folder holds:
+
+- **`tree/`** (and no `intent.md`): *Projects with a node tree* below. The other sections on
+  writing, the ledger and the Rebuild List do not apply.
+- **`intent.md`**: delta mode, the next section, then *Writing*.
+- **neither**: legacy ledger mode, described at the end of the next section, then *Writing*.
+
 ## When to Use
 
 - User says `/checkpoint`
@@ -31,8 +40,9 @@ re-derived from the repo; intent cannot be re-derived from anything.
 
 A project whose folder holds `intent.md` is in **delta mode**. The intent note is the
 user's: statements of what they want, in their voice, each approved by them. Agents append
-approved statements and never edit a line (`hooks/guard-intent.sh` refuses anything else;
-reordering or rewording is the user's, by hand). The session hook prints its `## What this
+approved statements and never edit a line (under Claude Code `hooks/guard-intent.sh` refuses
+anything else; under agy this rule is the only guard; reordering or rewording is the user's,
+by hand). The session hook prints its `## What this
 is`; `## Decided` and `## Open` are read when the task touches them.
 
 **The shape of the note** (settled with the user on the first migration, rtlgen 2026-10-21):
@@ -97,11 +107,31 @@ write the next-session brief (intent-versus-code check) into the project's track
 
 ## Projects with a node tree: the checkpoint is a cursor
 
-A project whose vault folder has `tree/` keeps its open work as a tree of small node notes,
-one per topic (`bin/tree.py` has the design). Work there is not serial: the user moves
-between topics and comes back. So the checkpoint does not carry the project; it says
-**which nodes you were in and what was in flight**, and a topic set aside costs nothing
-until someone returns to it.
+A project whose vault folder has `tree/` (and no `intent.md`) keeps its open work as a tree
+of small node notes, one per topic (`bin/tree.py` has the design). Work there is not serial:
+the user moves between topics and comes back. So the checkpoint does not carry the project;
+it says **which nodes you were in and what was in flight**, and a topic set aside costs
+nothing until someone returns to it.
+
+**A node** is `projects/<p>/tree/<id>.md`:
+
+```yaml
+---
+id: cache-expiry            # the file name without .md
+title: Cache expiry: how long an entry may live
+parent: cache-design        # the id of the node above; only the root has `parent: none`
+status: active              # active | backlog | completed
+date: YYYY-MM-DD
+tags: [<project>, node-tree]
+type: concept
+project: <project>
+---
+```
+
+with the sections `## Question`, `## Why it matters`, `## Settled so far`, `## Open`,
+`## Read to resume`, `## Ruled out`, `## State`. A parent names each child in a line. A node
+whose `parent:` does not name another node is read as a second root and rebuilt without the
+real root's lines; the write reports it.
 
 **Before you write the checkpoint**, put things where the next rebuild of the topic finds them:
 
@@ -109,11 +139,17 @@ until someone returns to it.
    (what is done, what is next). Move anything settled into `## Settled so far`, anything
    dropped into `## Ruled out`. A node over its budget (6,000 characters) splits: move a
    group of open items into a child node and leave one line pointing at it.
-2. **A standing statement of the user's goes in the node it belongs to**, as one line in
-   your words plus a citation of theirs: `said 2026-03-04 14:21:07` (the time of the entry
-   in the message log, `projects/<p>/said/`). Mark the line *unconfirmed* until the user
-   has read it back. Do not copy the quote: the rebuild prints what a node cites. Older
-   projects also have a numbered record in the checkpoint; cite those as `ledger 23`.
+2. **A standing statement of the user's goes in the node it belongs to**, as one line that
+   quotes their operative words and cites where they are from:
+   `Entries are per user: "per user, always, even on the shared plan" (said 2026-03-04 14:21:07).`
+   The time is the entry's heading in the message log, `projects/<p>/said/`; older projects
+   also have a numbered record in the checkpoint, cited as `ledger 23`. In a line that cites
+   the user, double quotation marks are for words the cited source contains: the rebuild and
+   the checkpoint write check each quote and report one that is not there. A message you
+   quote from is not reprinted in a rebuild, because the node holds the words; one you cite
+   without quoting is printed whole, so quote. Mark the line *unconfirmed* until the user
+   has read it back; this is the one kind of decision written down without asking first.
+   Under agy no message log is written: quote the words and give the date, with no citation.
 3. **Something that fits no node** gets a new node under the right parent, or a line in the
    root if it holds for every topic.
 
@@ -139,16 +175,24 @@ EOF
 The entry holds nothing the nodes hold: no `### User Intent`, no recap of the topic. The
 write refuses without `--node`, tells you when a named node was not touched since the last
 checkpoint, and lists the user's messages since then that no node cites. Read that list: a
-decision, a constraint or a want that outlives the session must be filed (step 2) before you
-stop; a yes, a go-ahead or a question needs nothing.
+decision, a constraint or a want that outlives the session must be filed (step 2), which you
+can still do after the write, since a rebuild reads the nodes as they are then; a yes, a
+go-ahead or a question needs nothing.
 
 **Reading.** `vault_checkpoint(project=…)` returns the whole rebuild for the nodes the
-checkpoint names: each node on the path from the root, the user's words those nodes cite,
-what was in flight, and what the user typed since. Do not also read the node files. To pick
-up a different topic, `vault_checkpoint(project=…, node="<id>")`; to see one cited piece,
-`items="23, 2026-03-04 14:21"`.
+checkpoint names: each node on the path from the root, the user's words those nodes cite
+without quoting, what was in flight, the messages the last writer left unfiled (a line each,
+for a second look) and what the user typed since. Do not also read the node files, and there
+is no Rebuild List to follow. To pick up a different topic,
+`vault_checkpoint(project=…, node="<id>")`; to see one cited piece whole, with the message
+it answered, `items="23, 2026-03-04 14:21"`.
 
-## Writing — one call, not four
+**When a rebuild lacked something** the user had to tell you again, file it in its node and
+record the miss, so that whether this way of working holds up is counted and not guessed:
+`python3 ~/.agent-configs/bin/checkpoint.py miss --project <p> --node <id> "what was missing"`.
+`checkpoint.py trial --project <p>` prints the totals.
+
+## Writing (projects without a node tree) — one call, not four
 
 Pipe the entry body to `checkpoint.py write`. It appends, carries the intent ledger
 forward, trims to the last 5, and snapshots the entry to the timeline (the newest file in `timeline/`) in one process:
@@ -169,8 +213,8 @@ What the ledger adds up to right now. One short paragraph. If the goal has drift
 from the original ask, say so and say why — the drift is itself intent.
 
 ### Progress
-What's done and how it was done: approach, file paths, function names, test results,
-measured numbers. Mark remaining steps [ ] and completed ones [x].
+What's done and how it was done, by pointing: the commit, note or file that holds a
+detail, not the detail restated. Mark remaining steps [ ] and completed ones [x].
 
 ### Key Decisions
 Decisions made and WHY. Future you needs the rationale, not just the choice.
@@ -212,6 +256,10 @@ the steps: the body is already written, "keep the last 5" is a fixed rule, and t
 timeline digest is derived from the body. The file work costs microseconds either
 way — the turns are the entire cost. One call.
 
+An entry's own sections (everything but the intent record) must stay under **8,000
+characters**; a longer one is refused, because every later session reads it in full. Say
+less and point at what holds the rest.
+
 Omit `--project` to write the unscoped `agent/working-context.md`. `--keep N`
 changes the retention count; `--no-timeline` skips the timeline snapshot;
 `--no-carry` suppresses the automatic intent carry-forward (you almost never want
@@ -231,6 +279,7 @@ empty — that is the tool being unfetched, not absent. Fetch its schema
 (`ToolSearch("select:mcp__vault-mcp__vault_checkpoint")`), then call it.
 
     mcp__vault-mcp__vault_checkpoint(project="<project>")  →  latest checkpoint, verbatim
+                                                              (a tree project: the topic's rebuild)
 
 - `n=3` for the last three, `n=0` for all
 - `headers=true` for a one-line-per-checkpoint index
@@ -255,7 +304,10 @@ its gist, which is exactly the thing the ledger exists to prevent.
 
 ## Acting on a checkpoint you just read
 
-Work the Rebuild List before you touch anything. Then re-read `### User Intent` and
+In a tree project the rebuild is complete as returned: the settled lines of the nodes are
+binding, and the list of messages left unfiled is yours to check. In delta mode read the
+intent note's sections the task touches and the pending `### Intent delta`. In legacy ledger
+mode: work the Rebuild List before you touch anything. Then re-read `### User Intent` and
 treat every item as still binding unless the user has since said otherwise — a
 constraint from item 3 is not stale just because item 17 is more recent. If the
 current request appears to contradict a ledger item, surface the conflict rather than
@@ -274,20 +326,24 @@ folder and conformant frontmatter are created if absent.
 ## Rules
 
 - **One call.** See above.
-- **The ledger is verbatim.** Quote the user. Never compress their words into yours.
-- **New intent items every time.** If the user said anything specifying, correcting,
-  constraining, or rejecting since the last checkpoint, it goes in the ledger. A
-  checkpoint with no new intent items after a conversational session is a checkpoint
-  that lost something.
-- **Be concrete everywhere else.** File paths, function names, error messages, measured
-  numbers — not summaries.
+- **Legacy ledger mode only: the ledger is verbatim.** Quote the user. Never compress
+  their words into yours.
+- **Legacy ledger mode only: new intent items every time.** If the user said anything
+  specifying, correcting, constraining, or rejecting since the last checkpoint, it goes
+  in the ledger. A checkpoint with no new intent items after a conversational session is
+  a checkpoint that lost something. (Delta mode has the durability test above; a tree
+  project files statements in nodes and writes no ledger items.)
+- **Be exact, by pointing.** Name the file, function, commit or note that holds a detail,
+  and quote an error string or a number only when nothing else holds it. The entry's own
+  sections are capped at 8,000 characters.
 - **A few minutes, not thirty seconds.** The old version of this skill said 30 seconds;
   that produced checkpoints that recorded state and lost intent. The ledger carries
   forward for free, so the recurring cost stays small — spend the time on the new items.
 - **The preamble is yours.** Prose above the first `---CHECKPOINT---` (mission, current
   goal, status) is hand-maintained and never touched by trimming. Edit it directly
   when the project's direction changes — that is a direction-class write, so it needs
-  user approval per the vault write policy.
+  user approval per the vault write policy. (The rule against editing the file by hand
+  is about checkpoint ENTRIES, which only `checkpoint.py write` may add.)
 
 ## How the pieces fit
 
@@ -301,5 +357,6 @@ tools also reach the timeline; `vault_checkpoint` calls it to read.
 a 2-line digest of every checkpoint ever written. **Neither is a durable store of
 intent on its own** — the digest is far too lossy, and the buffer drops the 6th-oldest
 entry. Intent survives because the ledger is carried forward into the newest entry,
-which is the one that is always present. That is why dropping the ledger from a
-checkpoint is the one mistake this skill cannot recover from.
+which is the one that is always present. That is why a ledger dropped from a checkpoint
+must be spliced back (`repair` does it) before the older entries that still hold it are
+trimmed away. In a tree project the nodes and the message log hold what the user said.

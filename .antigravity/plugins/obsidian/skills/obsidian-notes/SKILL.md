@@ -33,7 +33,6 @@ The vault is Claude's **external brain** — persistent, cross-session memory wh
 ├── personal/    Goals, journal, personal context.
 └── agent/       Agent's own synthesis, connections, open questions.
     ├── session-log.md      Retired running log (kept as a record, no longer appended to)
-    ├── open-questions.md   Unresolved questions (append-only)
     ├── connections.md      Cross-domain links (append-only)
     └── instincts.yaml      Disposition staging queue (bin/instincts.py; capped)
 ```
@@ -42,7 +41,7 @@ The vault is Claude's **external brain** — persistent, cross-session memory wh
 - **1 note** → place directly in parent folder (`projects/some-topic.md`)
 - **2+ notes** → create subfolder (`projects/project/architecture.md`)
 - **No `_index.md` hub files.** Project grouping uses `project:` frontmatter. Agents find notes via `vault_project` / `vault_find` (grep on `project: <name>` is the last resort).
-- **Do NOT create generic hub filenames** (`Home.md`, `_index.md`, `index.md`). Use descriptive project-prefixed names if a hub is needed (e.g., `ece8893-fpga-overview.md`).
+- **Do NOT create generic hub filenames** (`Home.md`, `_index.md`, `index.md`). Name an overview note for what it covers (e.g., `ece8893-fpga-overview.md`).
 - **Never** prefix-based flat naming (`projects/proj-arch.md`, `projects/proj-bugs.md`)
 - **Folder depth**: nest as deep as needed — the vault tools handle arbitrary depth — but prefer 1–2 levels (e.g. `projects/project/note.md`) for readability
 - **Area promotion**: When a second project needs knowledge from the first, extract the shared concept to `areas/`.
@@ -79,7 +78,7 @@ project: my-project    # optional, groups notes without hub files
 ---
 ```
 
-Every note except running logs (`session-log.md`, `open-questions.md`, `connections.md`) MUST have frontmatter.
+Every note except running logs (`session-log.md`, `connections.md`) and the script-written folders (`said/`, `timeline/`) MUST have frontmatter.
 
 ### Naming
 - `YYYY-MM-DD-topic.md` — time-anchored notes
@@ -147,7 +146,7 @@ python3 ~/.agent-configs/bin/instincts.py propose --disposition '<rule>' --origi
 python3 ~/.agent-configs/bin/instincts.py list
 ```
 
-A queued disposition does nothing until it is promoted. Promotion routes on scope, and both targets are vault notes the SessionStart hook prints, so every session that runs the hook sees them (Claude Code today; agy does not load hooks yet): global → `agent/learned-dispositions.md` (every session), project → `projects/<p>/decisions/working-mode.md` (sessions in that project). Promotion requires re-triggering in a later session **and** the user's approval — always-on behavior is a direction-class write.
+A queued disposition does nothing until it is promoted. Promotion routes on scope, and both targets are vault notes the SessionStart hook prints, so every session that runs the hook sees them: global → `agent/learned-dispositions.md` (every session), project → `projects/<p>/decisions/working-mode.md` (sessions in that project). Promotion requires re-triggering in a later session **and** the user's approval — always-on behavior is a direction-class write.
 
 **Match before you propose.** Most corrections are a new instance of a rule already queued, worded around a different incident. `propose` therefore holds any new rule, prints the queue closest-first, and queues only with `--new`. If a queued rule states the same principle — even though the example differs — run `instincts.py seen --match '<words from that rule>' --origin '<user, verbatim>' --project <p>` instead: that re-trigger is what earns promotion, and a second project is the evidence for global scope. **Word every rule at the level of the principle** — no benchmark, cell, file or tool names; the incident goes in `--origin` — so the next instance matches it. `--origin` is one line of context (what you had said or proposed) followed by the user's words verbatim; a quote alone is often unreadable later.
 
@@ -170,7 +169,7 @@ Use the native **vault MCP tools** as your primary retrieval interface — they 
 3. **Follow links**: `vault_links(note=<note>)` to find adjacent context.
 4. **Read content**: Only `read_file` the 1-3 notes that look most relevant.
 
-Fall back to **grep** only for full-text patterns inside note bodies. Also check `agent/open-questions.md` (unresolved items).
+Fall back to **grep** only for full-text patterns inside note bodies.
 
 ---
 

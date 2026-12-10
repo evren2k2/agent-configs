@@ -449,7 +449,8 @@ class LedgerDefenceTests(unittest.TestCase):
     def test_the_write_rule_is_always_loaded_not_only_in_the_skill(self):
         text = CLAUDE_INSTRUCTIONS.read_text(encoding="utf-8")
         self.assertIn("checkpoint.py write", text)
-        self.assertRegex(text, r"(?i)never `cat >>`")
+        self.assertRegex(text, r"(?i)never add a checkpoint entry to `working-context.md` with `cat >>`")
+        self.assertIn("--node <id>", text, "a tree project refuses the write without it; the always-loaded rule must say so")
         hook = SESSION_START.read_text(encoding="utf-8")
         self.assertIn("checkpoint.py write", hook)
 

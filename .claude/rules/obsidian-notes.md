@@ -7,7 +7,7 @@ At session start the hook provides the project name. Use `vault_project` to enum
 
 **Tier 2 — read it yourself, in part.** For notes over ~8 KB (`agent/session-log.md`, `projects/rtlgen/decisions/tradeoffs-and-decisions.md`, `personal/deep-research-llm-for-chips/*`), neither read whole nor delegate: `vault_semantic_search` returns passages with line ranges — read just that range. Pass `note=` to search inside that one note, or `folder=` to stay inside one project folder.
 
-**Tier 3 — delegate breadth only.** Sweeping a large project (rtlgen is ~224k tokens across 94 notes) or "what else touches X". Require **pointers plus verbatim quotes of load-bearing lines** back — *"note X lines 40-58 has the timing numbers"* — never a paraphrase of technical values. The subagent routes; it does not compress. Prefer `general-purpose` when fidelity matters, since `Explore` reads excerpts by design.
+**Tier 3 — delegate breadth only.** Sweeping a large project (rtlgen has several hundred notes) or "what else touches X". Require **pointers plus verbatim quotes of load-bearing lines** back — *"note X lines 40-58 has the timing numbers"* — never a paraphrase of technical values. The subagent routes; it does not compress. Prefer `general-purpose` when fidelity matters, since `Explore` reads excerpts by design.
 
 **Never paraphrase a number, flag, path, or error string you could have read verbatim.** Delegating a fidelity read to save ~4k tokens on a 1M-token context is a bad trade.
 
@@ -41,16 +41,16 @@ Six native MCP tools are registered and pre-approved. You MUST use one before `R
 **Workflow — bootstrap project context:**
 1. `vault_project(name=<project>)` → compact listing of all notes with status/type
 2. **Read the intent set** — `intent.md` if it exists (the hook printed `## What this is`; read `## Decided` / `## Open` for the sections the task touches, not whole), the `decisions/` notes (direction: goals, scope calls, and the givens you are not free to change), plus `vocabulary.md` if the listing shows one. Small by design, and what stops you acting plausibly instead of correctly. See *Knowledge Classes* below.
-3. `vault_checkpoint(project=<project>)` if you need where the last session left off — then follow its Rebuild List for the current task, not every file it names
+3. `vault_checkpoint(project=<project>)` if you need where the last session left off. In a project with a node tree the result is the whole rebuild of the topic (do not also read the node files); otherwise follow its Rebuild List for the current task, not every file it names
 4. **A question about why or whether something was decided gets a vault lookup before the answer** — `vault_semantic_search` unscoped first (the record may be in `agent/` or another project), then the note it names. Answering a decision question from memory is the failure mode measured on 2026-10-20 (12 of 16 such questions).
-5. Then pull from the detail set **only** as the task demands, per the tiers above — Tier 1 for anything under ~8 KB, Tier 2 for the big ones. Never bulk-read `implementation/`. Whole projects are readable at these sizes: only `rtlgen` (~224k tok) and `kahin-v1-internal` (~100k tok) need Tier 3; the other five are ≤39k tok in total.
+5. Then pull from the detail set **only** as the task demands, per the tiers above — Tier 1 for anything under ~8 KB, Tier 2 for the big ones. Never bulk-read `implementation/`. A small project can be read whole; a large one (rtlgen above all) needs Tier 3.
 
 ## Write Policy (classify BEFORE writing)
 The class of a note decides who authorizes it:
 
-1. **Direction** — anything that sets project structure, goals, or direction, or records a decision (`type: decision | mission`, roadmaps, working-context goals). Write ONLY on user direction: propose a one-line summary, get approval, then write. Keep in `projects/<name>/decisions/` (or project root for `working-context.md`).
+1. **Direction** — anything that sets project structure, goals, or direction, or records a decision (`type: decision | mission`, roadmaps, working-context goals). Write ONLY on user direction: propose a one-line summary, get approval, then write (the one exception is an *unconfirmed* line in a tree node, see *Node trees* below). Keep in `projects/<name>/decisions/` (or project root for `working-context.md`).
 2. **Implementation** — technical findings from doing the work. Autonomous, but strictly need-to-know: weaknesses, non-obvious constraints, things that will clash with future work — never a broad dump of details the code already shows. Keep in `projects/<name>/implementation/` or `logs/`, isolated from direction notes.
-3. **Plumbing** — `agent_util` files (session log, timeline, snapshots, checkpoints) and `inbox/` quick capture. Autonomous.
+3. **Plumbing** — `agent_util` files (timeline, snapshots, checkpoints) and `inbox/` quick capture. Autonomous.
 
 For classes 2-3 the quality bar still applies: write only when a future agent instance would genuinely benefit. Ask: "Would this save significant time or prevent re-discovery in a future session?"
 
@@ -110,7 +110,7 @@ their provenance (what was tried, on which units, in which session) and that get
 by later data rather than simply becoming wrong. A findings note that drops its provenance
 cannot be superseded safely, because nothing records what it actually measured.
 
-**Dispositions are not knowledge and never go in the vault.** "How to work" rules belong in
+**Dispositions are not knowledge and never go in a vault note.** "How to work" rules belong in
 the `instincts.py` queue — see `instructions.md`.
 
 ## Frontmatter (REQUIRED)
@@ -129,7 +129,7 @@ project: my-project    # optional, groups notes without hub files
 Exceptions: `README.md` and `agent/` running logs (`session-log.md`, `open-questions.md`, `connections.md`, `pre-compact-snapshot.md`) — use minimal frontmatter with `tags: [agent_util]` instead of full schema.
 
 ## Agent Utility Tag
-Files that exist solely for agent's internal use (session logs, snapshots, connections) MUST include `tags: [agent_util]` in their frontmatter. This lets the user filter them from Obsidian's Graph View with `-tag:agent_util`. Apply this tag to any new agent-only file in `agent/`.
+Files that exist solely for agent's internal use (snapshots, connections, logs) MUST include `tags: [agent_util]` in their frontmatter. This lets the user filter them from Obsidian's Graph View with `-tag:agent_util`. Apply this tag to any new agent-only file in `agent/`.
 
 ## Filename Conventions (REQUIRED)
 - **Lowercase-hyphenated only**: `lab1-loop-optimization.md`, not `Lab1_LoopOptimization.md`
@@ -146,6 +146,16 @@ Files that exist solely for agent's internal use (session logs, snapshots, conne
 Every note MUST contain at least one `[[wikilink]]` to a related note. Orphaned notes are invisible to the graph and to future retrieval.
 
 **Link to concepts, not parents.** No `_index.md` hub files. Cross-project links are the highest-value connections. A note should link to 1-3 related notes max — forced links degrade signal.
+
+## Node trees, and files only a script writes (exceptions to the rules above)
+A project may keep its open work as a tree of node notes in `projects/<p>/tree/` (the `checkpoint` skill has the format). For those notes, by design:
+- a node names its `parent:` and lists its children: the ban on hub files and "link to concepts, not parents" do not apply to it, nor does the 1-3 link guideline;
+- a node is small: its limit is 6,000 characters (the write validator reports it), not the 200-400 line target, and over the limit it splits into a child node;
+- a node's `## State` section is overwritten, not appended to;
+- the nodes of one tree may share a name prefix (`cache-design.md`, `cache-expiry.md`); that is not a prefix standing in for a folder;
+- a line recording what the user decided may be written without asking first, when it quotes their words, cites where they are from and is marked *unconfirmed*. This is the one exception to the Direction class in the Write Policy.
+
+Three folders are written only by scripts, never by hand, and are exempt from the frontmatter schema, the wikilink requirement and the size limits: `projects/<p>/said/` (what the user typed, `bin/said.py`), `projects/<p>/said/replies/` (the message each one answered) and `projects/<p>/timeline/` (checkpoint digests, `bin/checkpoint.py`).
 
 ## Session Log (retired)
 Do not append to a session log. `agent/session-log.md` was written at the end of sessions until 2026-12-09 and was almost never read back (47 appends, no reads, in a month of transcripts); it is kept as a record and can be searched. What a session learned goes where it will be found: a fact about a system in a project note (`implementation/`), the state of a topic and what was ruled out in its tree node or the checkpoint.
@@ -166,7 +176,7 @@ Append to `~/obsidian_notes/agent/connections.md` only for genuine cross-domain 
 - When a project has 2+ notes, create a subfolder (e.g., `projects/teknofest/`).
 - Never use filename prefixes as a substitute for folders.
 - **No `_index.md` hub files.** Project grouping uses `project:` frontmatter. Find notes with the Grep tool: `pattern: "project: <name>"`, `path: ~/obsidian_notes/`, `glob: "*.md"`.
-  - **Carve-out for agent/hook files.** `agent_util`-tagged stubs and other hook-generated files are *exempt* from the `project:` requirement — for them, folder location is the grouping, and `vault_project`'s `frontmatter_project_match: false` is informational, not a failure. Genuine project logs (e.g. a project's `timeline.md`) should still carry `project:`.
+  - **Carve-out for agent/hook files.** `agent_util`-tagged stubs and other hook-generated files are *exempt* from the `project:` requirement — for them, folder location is the grouping, and `vault_project`'s `frontmatter_project_match: false` is informational, not a failure. Genuine project logs (e.g. a project's `timeline/` files) should still carry `project:`.
 - **Folder depth**: projects may nest sub-folders as deep as needed — the vault tools handle arbitrary depth — but prefer 1–2 levels (e.g. `projects/my-project/{decisions,implementation,findings,logs,archive}/note.md`) for readability and a legible graph. `projects/my-project/note.md` is also fine.
 - **Area promotion**: When a second project needs knowledge from the first, extract the shared concept to `areas/`.
 

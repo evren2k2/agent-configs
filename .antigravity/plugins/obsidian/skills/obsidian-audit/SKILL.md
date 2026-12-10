@@ -39,7 +39,7 @@ Check every file:
 - `areas/` — durable domain knowledge (promoted from projects/ when reused).
 - `library/` — atomic reference notes, papers, tools.
 - `personal/` — goals, journal, personal context.
-- `agent/` — session-log, open-questions, connections, instincts, context files.
+- `agent/` — connections, instincts, context files (and the retired session-log).
 
 **Flag:** Any `.md` in vault root (except README.md). Any note mismatching its folder's purpose.
 
@@ -47,11 +47,11 @@ Check every file:
 
 - Projects with 2+ notes MUST use a subfolder (e.g., `projects/teknofest/`)
 - **No `_index.md` hub files.** Project grouping uses `project:` frontmatter.
-- Every note in `projects/` MUST have a `project:` field in frontmatter.
+- Every note in `projects/` MUST have a `project:` field in frontmatter, except `agent_util`-tagged and script-written files (`working-context.md` stubs, `said/`, `timeline/`), where the folder is the grouping.
 - No prefix-based flat naming (`projects/proj-arch.md`, `projects/proj-bugs.md`)
 - Do NOT create generic hub filenames (`Home.md`, `_index.md`, `index.md`). Use descriptive project-prefixed names.
 
-**Flag:** Notes in `projects/` missing `project:` frontmatter. Collision-prone filenames (`Home.md`, `_index.md`, `index.md`). Multiple notes with same prefix in a flat folder.
+**Flag:** Notes in `projects/` missing `project:` frontmatter. Collision-prone filenames (`Home.md`, `_index.md`, `index.md`). Multiple notes with same prefix in a flat folder (not in `tree/`, where the nodes of one tree share a prefix by design).
 
 ### 4. Naming Conventions
 
@@ -100,13 +100,13 @@ For each wikilink, verify target exists. Classify as:
 - **Broken**: Target doesn't exist and wasn't intentional
 - **Pending**: Aspirational link to a note not yet created (acceptable)
 
-**Flag:** Broken links. Also flag notes with ZERO outgoing wikilinks (orphan sources).
+**Flag:** Broken links. Also flag notes with ZERO outgoing wikilinks (orphan sources), except the script-written `said/` and `timeline/` files.
 
 ### 7. Orphaned Notes (Informational)
 
 A note is orphaned if:
 - Not linked FROM any other note
-- Not a `agent/` system file or README
+- Not a `agent/` system file, a README, or a script-written file under `said/` or `timeline/`
 
 **This is a flag for review, NOT an automatic fix.** Only add a link if there's a genuine conceptual connection. Standalone reference notes (especially in `library/`) are often legitimately orphaned — they're found by search, not by graph traversal. Do NOT add forced links just to pass the audit.
 
@@ -136,7 +136,7 @@ find ~/obsidian_notes -name "*.md" -not -path "*/.obsidian/*" -not -path "*/.git
 
 ### 10. Stale Content & Inbox Hygiene
 
-Check `agent/open-questions.md` (answered or no longer relevant?), `inbox/` (items >2 weeks unprocessed?).
+Check `inbox/` (items >2 weeks unprocessed?).
 
 **Flag:** Stale open questions, unprocessed inbox items, outdated log entries.
 

@@ -74,7 +74,9 @@ Fires once, 16 h after arming.
 
 ## Stopping
 Stopping lets the cache go cold, so the work must be resumable from a **fresh** session first:
-1. Write a checkpoint with the `checkpoint` skill (`checkpoint.py write --project <p>`) — this is
+1. Write a checkpoint with the `checkpoint` skill (`checkpoint.py write --project <p>`; in a
+   project with a node tree, update the node's `## State` first and add `--node <id>`, or the
+   write is refused) — this is
    the last moment the full context is still cheap to read. Skip only if nothing has happened
    since the last checkpoint.
 2. `CronList`, then `CronDelete` the ping job and any pending deadline job.

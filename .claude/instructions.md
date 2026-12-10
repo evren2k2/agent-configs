@@ -14,7 +14,7 @@ My Obsidian vault is Claude's persistent memory. When Claude learns something, m
 - `areas/` — Durable domain knowledge (promoted from projects when reused)
 - `library/` — Atomic reference notes, papers, tools
 - `personal/` — Goals, journal, personal context
-- `agent/` — Agent meta-layer (session log, connections, open questions)
+- `agent/` — Agent meta-layer (connections, the disposition queue, snapshots)
 
 **Conventions:** `YYYY-MM-DD-topic.md` or `topic.md`. Lowercase-hyphenated filenames only. Use `[[wikilinks]]` to connect ideas.
 **Permissions:** Never delete notes without confirming. Prefer appending to overwriting.
@@ -47,8 +47,7 @@ Before writing ANY note to the vault, verify:
 **Area promotion:** When a second project needs knowledge from the first, extract it to `areas/`.
 **Quick capture:** Drop in `inbox/`, process later.
 **Decision record:** Use `type: decision`. Include the decision, alternatives considered, rationale, and who decided. Requires user-approved direction before writing.
-**Session summary:** Use structured template (see obsidian-notes skill).
-**Checkpoint:** write ONLY by piping the entry to `python3 ~/.agent-configs/bin/checkpoint.py write --project <p>` (the `checkpoint` skill has the template). Never `cat >>`, Edit, or patch `working-context.md` directly: the script carries the verbatim User Intent ledger forward, inserts the record separator and updates the timeline; a hand-written entry does none of that and the next session loses the intent. Read with `mcp__vault-mcp__vault_checkpoint` — it flags a dropped ledger and prints the missing items.
+**Checkpoint:** write ONLY by piping the entry to `python3 ~/.agent-configs/bin/checkpoint.py write --project <p>` (the `checkpoint` skill has the template; a project with a node tree in `tree/` also needs `--node <id>` and is refused without it). Never add a checkpoint entry to `working-context.md` with `cat >>`, Edit, or a patch: the script carries the record of what the user asked for forward, inserts the record separator and updates the timeline; a hand-written entry does none of that and the next session loses the intent. Read with `mcp__vault-mcp__vault_checkpoint` — it flags a dropped ledger and prints the missing items, and in a tree project returns the whole rebuild of the topic.
 
 ## Git Commits
 

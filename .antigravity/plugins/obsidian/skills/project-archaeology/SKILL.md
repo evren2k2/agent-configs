@@ -60,7 +60,7 @@ Create at `/tmp/archaeology-<project-name>-<timestamp>/`.
    - **Mixed:** identify which parts are which
 8. Map broad themes — discover the functional areas organically from what you find. Don't force a predefined taxonomy. The agent figures out what the real themes are.
 9. **Map theme interactions at a high level** — which themes feed into which. What are the inputs and outputs of each? How does data flow between them? This is a rough sketch — Phase 2 will trace these in detail.
-10. Check vault for existing notes: `grep -r "project: <name>" ~/obsidian_notes/ --include="*.md"` to avoid duplication
+10. Check vault for existing notes: `vault_project(name="<name>")` to avoid duplication
 
 **Output:** Write `scratch/phase1-project-map.md` containing:
 - Ground truth document identified and summarized (key requirements, constraints, scoring criteria)

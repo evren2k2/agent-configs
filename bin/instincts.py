@@ -52,8 +52,8 @@ SCOPE — PROJECT BY DEFAULT
     the mechanism. A repo rules file also needed `agentcfg update --apply` to be linked
     into ~/.claude/rules, and for a week it was not, so global rules loaded only when
     the CWD was agent-configs. A hook print has no install step to forget, and one
-    print is meant to serve both stacks; agy does not load these hooks yet (vault note
-    agy-hooks-never-loaded), so today only Claude Code sees it.
+    print serves both stacks (agy runs the same hook through hooks/agy-adapter.py since
+    2026-10-07).
     The signal that a rule is global is the same re-trigger evidence promotion already
     asks for: the identical rule proposed from a SECOND project. `propose` records the
     extra project and says so; `promote --scope global` makes the call, with approval.
@@ -367,8 +367,8 @@ How this project is run: the user's standing rulings on the agent's role, toolin
 and process. Each entry was a correction made in a session, promoted out of the
 `agent/instincts.yaml` queue by `bin/instincts.py` after recurring, and approved by
 the user. The SessionStart hook prints these whenever this project is the CWD, so
-they bind before the first action — independently of the [[{project}/working-context]]
-checkpoint ledger, which carries the same rulings verbatim but can be lost.
+they bind before the first action, independently of the [[{project}/working-context]]
+checkpoint, which can be lost.
 
 Treat every line as binding unless the user has since said otherwise.
 """
