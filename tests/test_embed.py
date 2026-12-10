@@ -259,6 +259,73 @@ class SearchTests(EmbedTestCase):
 
 # ----------------------------------------------------- real model (opt-in) ----
 
+class MessageLogTests(EmbedTestCase):
+    """The log of what the owner typed (bin/said.py) in search. Measured 2026-12-09: a search
+    scoped to one project returned four of four passages from the log, most of them the
+    assistant replies each entry quotes. So only the owner's words are indexed, and the log
+    never takes a note's place in a result: at most LOG_SLOTS passages, on top of k."""
+
+    LOG = ("---\ntags: [agent_util, said-log]\n---\n\n# What the owner typed\n\n"
+           "## 2026-03-04 14:21:07 · session aaaaaaaa\n\n"
+           "In reply to:\n> zebra zebra zebra the reply talks about zebra caches\n> zebra again\n\n"
+           "owner wants the zebra cache per user\n\n"
+           "## 2026-03-04 15:00:00 · session aaaaaaaa\n\n"
+           "owner says zebra expiry is one day\n\n"
+           "## 2026-03-04 16:00:00 · session aaaaaaaa\n\n"
+           "owner asks about zebra rollout\n")
+
+    def setUp(self):
+        super().setUp()
+        for i, body in enumerate(["zebra zebra zebra zebra", "zebra zebra design note", "zebra once among many other different words here"]):
+            (self.tmp / f"projects/demo/n{i}.md").parent.mkdir(parents=True, exist_ok=True)
+            (self.tmp / f"projects/demo/n{i}.md").write_text(_note(f"N{i}", body), encoding="utf-8")
+        (self.tmp / "projects/demo/said").mkdir()
+        (self.tmp / "projects/demo/said/2026-03.md").write_text(self.LOG, encoding="utf-8")
+        self.build()
+
+    def search(self, **kw):
+        return vault_embed.search("zebra", vault_path=self.tmp, encode=stub_encode, **kw)
+
+    def test_quoted_replies_are_blanked_line_for_line(self):
+        out = vault_embed.owner_text(self.LOG)
+        self.assertEqual(out.count("\n"), self.LOG.count("\n"))
+        self.assertNotIn("the reply talks", out)
+        self.assertNotIn("In reply to", out)
+        self.assertIn("owner wants the zebra cache per user", out)
+
+    def test_only_the_owners_words_are_indexed_and_lines_still_point_into_the_file(self):
+        _, meta = vault_embed.load_store(self.tmp)
+        log = [c for c in meta["chunks"] if c["path"].endswith("said/2026-03.md")]
+        self.assertTrue(log)
+        self.assertFalse(any("the reply talks" in c["text"] or "zebra again" in c["text"] for c in log))
+        hit = next(c for c in log if "per user" in c["text"])
+        lines = self.LOG.split("\n")
+        self.assertIn("owner wants the zebra cache per user", lines[hit["line_start"] - 1:hit["line_end"]])
+
+    def test_the_log_never_takes_a_notes_place(self):
+        hits = self.search(k=3, folder="projects/demo")
+        notes = [h for h in hits if "source" not in h]
+        said = [h for h in hits if h.get("source") == vault_embed.LOG_SOURCE]
+        self.assertEqual({h["path"] for h in notes}, {f"projects/demo/n{i}.md" for i in range(3)})
+        self.assertLessEqual(len(said), vault_embed.LOG_SLOTS)
+        self.assertTrue(all(h["path"].endswith("said/2026-03.md") for h in said))
+        self.assertEqual([h["score"] for h in hits], sorted((h["score"] for h in hits), reverse=True))
+
+    def test_a_log_passage_must_score_as_well_as_the_weakest_note_returned(self):
+        hits = self.search(k=1, folder="projects/demo")           # the one note is all "zebra"
+        self.assertEqual(len([h for h in hits if "source" not in h]), 1)
+        self.assertEqual([h for h in hits if "source" in h], [])
+        weak = self.search(k=3, folder="projects/demo")           # the weakest of three is weak
+        floor = min(h["score"] for h in weak if "source" not in h)
+        self.assertTrue(all(h["score"] >= floor for h in weak if "source" in h))
+
+    def test_a_search_aimed_at_the_log_ranks_it_like_any_note(self):
+        hits = self.search(k=3, folder="projects/demo/said")
+        self.assertEqual(len(hits), 3)
+        self.assertTrue(all(h["path"].endswith("said/2026-03.md") and "source" not in h for h in hits))
+        self.assertEqual(len(self.search(k=3, path="projects/demo/said/2026-03.md")), 3)
+
+
 @unittest.skipUnless(_ST_AVAILABLE and os.environ.get("VAULT_EMBED_E2E"),
                      "set VAULT_EMBED_E2E=1 with sentence-transformers installed")
 class RealModelTest(EmbedTestCase):

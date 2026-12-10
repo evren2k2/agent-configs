@@ -248,7 +248,7 @@ class VaultMCPServer:
                                     "inside one note (a Tier-2 read of a large note) or "
                                     "`folder` to search one folder recursively; the scope is "
                                     "applied before ranking, so `limit` hits still come back. "
-                                    "Five passages by default; pass `limit` for more."),
+                                    "Five passages by default; pass `limit` for more. Up to two more may come from the log of what the owner typed (`source: owner-message-log`): the owner's own words, with the time to cite them by; aim `folder` at a `said` folder to search only that log."),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -507,6 +507,10 @@ class VaultMCPServer:
                 "project": fm.get("project"),
                 "text": h["text"],
             })
+            if h.get("source"):
+                # What the owner typed (bin/said.py), not a note: shown in addition to
+                # the `limit` note passages, never instead of one.
+                results[-1]["source"] = h["source"]
         return {"content": [{"type": "text", "text": json.dumps(results, indent=1, ensure_ascii=False)}]}
 
     def run(self):

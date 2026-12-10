@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -134,6 +135,42 @@ def _body_text(raw_text: str) -> str:
     status flip, does not trigger a needless re-embed."""
     lines, start = _normalized_lines(raw_text)
     return "\n".join(lines[start:]).strip()
+
+
+# The log of the owner's messages (bin/said.py, projects/<p>/said/YYYY-MM.md) is searched
+# differently from notes, for two reasons measured on 2026-12-09:
+#   * each entry quotes the assistant reply it answers, and those quotes were 39k of the
+#     59k characters of the first log. They are fluent prose on exactly what the notes
+#     cover: a search scoped to the project returned four of four passages from the log,
+#     most of them the assistant's own words. Only the owner's words are indexed; the
+#     quotes stay in the file, where an entry is read in context.
+#   * the log grows with everything typed, most of it procedural. Its passages therefore
+#     never take a note's place in a result: an unscoped search returns its k note
+#     passages and at most LOG_SLOTS from the log, and those only when they score at
+#     least as well as the weakest note passage returned.
+_MESSAGE_LOG = re.compile(r"(?:^|/)said/\d{4}-\d{2}\.md$")
+LOG_SLOTS = 2
+LOG_SOURCE = "owner-message-log"
+
+
+def is_message_log(rel_path: str) -> bool:
+    return bool(_MESSAGE_LOG.search(rel_path.replace("\\", "/")))
+
+
+def owner_text(raw_text: str) -> str:
+    """A message-log file with every quoted reply blanked out, line for line, so the
+    line numbers of what remains still point into the file."""
+    out, quoting = [], False
+    for line in raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if line.strip() == "In reply to:":
+            quoting = True
+            out.append("")
+        elif quoting and line.startswith(">"):
+            out.append("")
+        else:
+            quoting = False
+            out.append(line)
+    return "\n".join(out)
 
 
 def chunk_note(raw_text: str, max_words: int = MAX_CHUNK_WORDS) -> list[tuple[str, int, int]]:
@@ -248,6 +285,8 @@ def build_vectors(vault_path, index: dict, model_name: str = DEFAULT_MODEL,
             raw = _read_raw(vault_path, n["path"])
         except (OSError, UnicodeDecodeError):
             continue  # unreadable note — drop it from the store
+        if is_message_log(n["path"]):
+            raw = owner_text(raw)       # hashed and chunked without the quoted replies
         current[key] = (raw, n["path"], content_hash(_body_text(raw)))
 
     old_hashes = old_meta.get("hashes", {})
@@ -355,6 +394,10 @@ def search(query: str, vault_path=None, model_name: str = DEFAULT_MODEL,
     recursive) restricts the candidates BEFORE ranking, so a scoped search still
     returns up to k hits from the scope rather than the scope's share of the
     global top-k — a Tier-2 read of one large note, or a hunt inside one folder.
+
+    Passages of the owner's message log come on top of the k, at most LOG_SLOTS of
+    them, marked `source`; see is_message_log above. Aim the search at the log
+    (its file as `path`, or a `said` folder) to rank it like any other note.
     """
     if store is None:
         store = load_store(vault_path, model_name)
@@ -376,5 +419,16 @@ def search(query: str, vault_path=None, model_name: str = DEFAULT_MODEL,
         idx = np.arange(len(chunks))
     q = _normalize(encode([query], is_query=True))[0]
     scores = vectors[idx] @ q
-    order = idx[np.argsort(-scores)[:k]]
-    return [dict(chunks[i], score=float(vectors[i] @ q)) for i in order]
+    ranked = idx[np.argsort(-scores)]
+    # A search aimed at the log itself (one of its files, or a said/ folder) is plain top-k.
+    aimed = (path is not None and is_message_log(path)) or \
+            (folder is not None and (folder.strip("/") + "/").endswith("said/"))
+    if aimed:
+        return [dict(chunks[i], score=float(vectors[i] @ q)) for i in ranked[:k]]
+    notes = [i for i in ranked if not is_message_log(chunks[i]["path"])][:k]
+    floor = float(vectors[notes[-1]] @ q) if len(notes) == k else float("-inf")
+    said = [i for i in ranked if is_message_log(chunks[i]["path"])
+            and float(vectors[i] @ q) >= floor][:LOG_SLOTS]
+    hits = [dict(chunks[i], score=float(vectors[i] @ q)) for i in notes] + \
+           [dict(chunks[i], score=float(vectors[i] @ q), source=LOG_SOURCE) for i in said]
+    return sorted(hits, key=lambda h: -h["score"])
