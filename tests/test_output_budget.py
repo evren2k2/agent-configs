@@ -320,6 +320,26 @@ class SaidLogTests(unittest.TestCase):
         time.sleep(1.1)
         self.assertEqual(self.capture("a different message").count("## 20"), 2)
 
+    def test_an_early_edit_is_still_a_resend_but_a_follow_up_is_kept(self):
+        """Measured on 688 owner messages: 46 of 47 back-to-back messages were edits of the
+        one before, some changed within the first 20 characters; the one real follow-up
+        opened differently. Losing a message is the failure to avoid, a duplicate is not."""
+        import time
+        self.capture("yes, i like the first one. let's go with this")
+        time.sleep(1.1)
+        text = self.capture("yes, i like the recommended one. let's go with this and also add a test")
+        self.assertEqual(text.count("## 20"), 1)
+        self.assertIn("the recommended one", text)
+        self.assertNotIn("the first one", text)
+        time.sleep(1.1)
+        text = self.capture("Also 4, yes; you can merge and push whenever")
+        self.assertEqual(text.count("## 20"), 2, "a follow-up that opens differently is a second message")
+        with self.transcript.open("a", encoding="utf-8") as f:    # the assistant answers in between
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Merged and pushed; anything else on item 4?"}]}}) + "\n")
+        time.sleep(1.1)
+        text = self.capture("Also 4, yes; you can merge and push whenever")
+        self.assertEqual(text.count("## 20"), 3, "the same words after a new reply are a new message")
+
     def test_scheduled_prompts_and_injected_blocks_are_not_the_owner(self):
         for p in ('[cache keep-alive] Reply with the single word "ok".', "[check-in] State at 02:20",
                   "<task-notification>done</task-notification>", "/compact", "   "):

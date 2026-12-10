@@ -51,6 +51,6 @@ done <<< "$PROJECTS"
 [ -n "$NOTES" ] || exit 0
 
 MSG="CHECKPOINT REPAIRED — working-context.md was edited directly instead of through \`checkpoint.py write\`, so the file was normalised:
-${NOTES}Next time pipe the entry body to \`python3 ~/.agent-configs/bin/checkpoint.py write --project <p>\` (see the checkpoint skill); it carries the User Intent ledger forward, inserts the record separator and updates the timeline in one call."
+${NOTES}Next time pipe the entry body to \`python3 ~/.agent-configs/bin/checkpoint.py write --project <p>\` (see the checkpoint skill; a project with a node tree also needs \`--node <id>\`); it carries the owner's record forward, inserts the record separator and updates the timeline in one call."
 python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":sys.argv[1]}}))' "$MSG"
 exit 0

@@ -483,8 +483,12 @@ _WRITTEN_RE = re.compile(r"(?m)^\*\*Written:\*\*[ \t]*(\d{4}-\d{2}-\d{2} \d{2}:\
 
 
 def tree_mode(ctx: Path) -> bool:
+    """A node tree in the project's vault folder, and no intent note. A project with
+    `intent.md` keeps delta mode: the two claim the owner's standing statements with
+    opposite procedures (approve-then-append there, record-unconfirmed here) and the
+    combination is not designed yet, so it is not allowed to happen by accident."""
     import tree
-    return bool(tree.load(ctx))
+    return bool(tree.load(ctx)) and not delta_mode(ctx)
 
 
 def entry_cursor(entry: str) -> list[str]:
@@ -495,6 +499,13 @@ def entry_cursor(entry: str) -> list[str]:
 def entry_written(entry: str) -> str | None:
     m = _WRITTEN_RE.search(entry)
     return m.group(1) if m else None
+
+
+def written_stamps(entries: list[str]) -> list[str]:
+    """The `**Written:**` time of every entry that has one, oldest first. An entry
+    appended by hand has none; readers fall back to the newest that does, so "typed since
+    the checkpoint" never silently disappears."""
+    return [w for w in (entry_written(e) for e in entries) if w]
 
 
 def without_intent(entry: str) -> str:
@@ -547,9 +558,11 @@ def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUD
     if (n == 1 or node) and tree_mode(ctx):
         import tree
         newest = entries[-1]
+        stamps = written_stamps(entries)
         return tree.render(ctx, label=project_of(ctx) or "agent", header=entry_header(newest),
                            state=without_intent(newest), ledger=ledger_map(newest),
-                           cursor=entry_cursor(newest), written=entry_written(newest),
+                           cursor=entry_cursor(newest), written=stamps[-1] if stamps else None,
+                           prev_written=stamps[-2] if len(stamps) > 1 else None,
                            node=node, budget=budget or DEFAULT_BUDGET)
     picked = list(entries[-n:] if n > 0 else entries)
     delta = delta_mode(ctx)
@@ -743,7 +756,28 @@ def timeline_lines(entry: str) -> tuple[str, str]:
     return line1, (" | ".join(details) if details else "(no notable details)")
 
 
-def append_timeline(ctx: Path, entry: str, stamp: str | None = None) -> Path:
+# ------------------------------------------------------------------ what the trial counts
+# Whether rebuilding by topic works is judged on three things, counted where they happen
+# and kept in the timeline (one `tree:` suffix per checkpoint, one MISS line per incident):
+#   said / cited       the owner's messages since the previous checkpoint, and how many a
+#                      node cited when this one was written (before the writer saw the list);
+#   prev_said / prev_cited   the same for the interval before, counted NOW: what the writer
+#                      of the previous checkpoint filed after being shown its list;
+#   untouched          named nodes whose file did not change since the previous checkpoint;
+#   MISS               `checkpoint.py miss`: a rebuild lacked something the owner had to restate.
+_TRIAL_RE = re.compile(r"tree: nodes=(\S*) said=(\d+) cited=(\d+) prev_said=(\d+) prev_cited=(\d+) untouched=(\d+)")
+
+
+def trial_counts(ctx: Path, cursor: list[str], stamps: list[str], untouched: list[str]) -> str:
+    import tree
+    prev = stamps[-1] if stamps else None
+    said, cited, _ = tree.filed(ctx, prev) if prev else (0, 0, [])
+    psaid, pcited, _ = tree.filed(ctx, stamps[-2], prev) if len(stamps) > 1 else (0, 0, [])
+    return (f"tree: nodes={','.join(cursor)} said={said} cited={cited} "
+            f"prev_said={psaid} prev_cited={pcited} untouched={len(untouched)}")
+
+
+def append_timeline(ctx: Path, entry: str, stamp: str | None = None, extra: str = "") -> Path:
     """Append the 2-line digest of `entry` to the current timeline file beside `ctx`."""
     project = project_of(ctx)
     today = date.today().isoformat()
@@ -774,7 +808,7 @@ def append_timeline(ctx: Path, entry: str, stamp: str | None = None) -> Path:
     if f"## {today}" not in text:
         add += f"\n## {today}\n"
     line1, line2 = timeline_lines(entry)
-    add += f"- {stamp}\n  {line1}\n  {line2}\n"
+    add += f"- {stamp}\n  {line1}\n  {line2}" + (f" | {extra}" if extra else "") + "\n"
     _atomic_write_text(tl, text.rstrip("\n") + "\n" + add)
     return tl
 
@@ -821,7 +855,8 @@ def cmd_write(args) -> int:
     # Tree mode: the entry is a cursor. It must name the node(s) the work was in, and is
     # stamped with the time, which is what "typed since the checkpoint" is measured from.
     in_tree = tree_mode(ctx)
-    prev_written = entry_written(entries[-1]) if entries else None
+    stamps = written_stamps(entries)
+    prev_written = stamps[-1] if stamps else None
     cursor: list[str] = []
     if in_tree:
         import tree
@@ -847,7 +882,7 @@ def cmd_write(args) -> int:
         print(f"checkpoint: NOT written. The entry's own sections (everything but the intent "
               f"record) are {state_chars(body):,} chars; the cap is {STATE_BUDGET:,}. Say less: "
               f"name the note, file or command that holds a detail instead of restating it, "
-              f"and keep the Rebuild List to pointers.", file=sys.stderr)
+              f"and keep any list of what to read to pointers.", file=sys.stderr)
         return 2
 
     if delta_mode(ctx):
@@ -874,18 +909,27 @@ def cmd_write(args) -> int:
     print(f"checkpoint written: {ctx}  ({len(entries)} kept"
           + (f", {dropped} trimmed" if dropped else "") + ")")
 
+    untouched = tree.stale(ctx, cursor, prev_written) if in_tree else []
     if not args.no_timeline:
-        print(f"timeline updated:   {append_timeline(ctx, body)}")
+        print(f"timeline updated:   {append_timeline(ctx, body, extra=trial_counts(ctx, cursor, stamps, untouched) if in_tree else '')}")
     if in_tree:
         # Checked here, where the agent reads the output anyway: a topic's state belongs in
         # its node (overwritten there), and a standing statement of the owner's in a node.
-        for c in tree.stale(ctx, cursor, prev_written):
+        for c in untouched:
             print(f"note: {tree.TREE_DIR}/{c}.md has not changed since the previous checkpoint. A topic's "
                   f"state goes in its node's State section, where the next rebuild of that topic "
                   f"finds it; this entry should hold only what is in flight.")
         swept = tree.sweep(ctx, prev_written)
         if swept:
             print(swept)
+        roots = [n["id"] for n in nodes.values() if tree.is_root(n, nodes)]
+        if len(roots) > 1:
+            print(f"MORE THAN ONE ROOT in the tree: {', '.join(roots[:8])}. A node without a `parent:` that "
+                  f"names another node is read as a root and rebuilt without the real root's lines; "
+                  f"give each of these its parent.")
+        for u in tree.unfound_quotes(ctx, cursor, ledger_map(entries[-1]))[:8]:
+            print(f"QUOTE NOT FOUND in what it is cited from: {u}. In a node line that cites the owner, "
+                  f"double quotation marks are for words the cited source contains; fix the quote or the citation.")
     # A checkpoint is the natural moment to reflect, and the agent reads this output
     # anyway: the reminder costs no extra turn here (it used to ride on a Stop hook,
     # which did). Sessions that write to the vault only through the shell never trip
@@ -1007,7 +1051,55 @@ def cmd_timeline(args) -> int:
     _, entries = split_document(ctx.read_text(encoding="utf-8"))
     if not entries:
         return 0
+    # Every Write/Edit of the file lands here, also an edit of its preamble: a digest
+    # already in the timeline is not appended again.
+    h = entry_header(entries[-1])
+    if h != "(no header)" and h in timeline_seen(ctx):
+        return 0
     append_timeline(ctx, entries[-1])
+    return 0
+
+
+def cmd_miss(args) -> int:
+    """Record that a rebuild lacked something the owner had to restate."""
+    ctx = context_path(vault_root(), args.project)
+    if not ctx.exists():
+        print(f"checkpoint: no working context at {ctx}", file=sys.stderr)
+        return 1
+    what = re.sub(r"\s+", " ", " ".join(args.what)).strip()[:300]
+    today = date.today().isoformat()
+    tl = timeline_segment(ctx, today)
+    if not tl.exists():
+        print("checkpoint: no timeline yet; write a checkpoint first", file=sys.stderr)
+        return 1
+    text = tl.read_text(encoding="utf-8")
+    add = ("" if f"## {today}" in text else f"\n## {today}\n") + \
+        f"- {today} {time.strftime('%H:%M')}\n  MISS ({args.node or 'no node'}): {what}\n"
+    _atomic_write_text(tl, text.rstrip("\n") + "\n" + add)
+    print(f"recorded in {tl}")
+    return 0
+
+
+def cmd_trial(args) -> int:
+    """Totals of what the tree trial counts, from the timeline."""
+    ctx = context_path(vault_root(), args.project)
+    text = "\n".join(f.read_text(encoding="utf-8") for f in timeline_files(ctx))
+    rows = [tuple(m.groups()) for m in _TRIAL_RE.finditer(text)]
+    misses = re.findall(r"(?m)^  MISS \(([^)]*)\): (.*)$", text)
+    if not rows and not misses:
+        print("no tree checkpoints recorded yet")
+        return 0
+    said = sum(int(r[1]) for r in rows)
+    cited = sum(int(r[2]) for r in rows)
+    psaid = sum(int(r[3]) for r in rows)
+    pcited = sum(int(r[4]) for r in rows)
+    print(f"tree checkpoints: {len(rows)}")
+    print(f"owner's messages between checkpoints: {said}; already cited by a node when the checkpoint was written: {cited}")
+    print(f"counted again at the following checkpoint: {pcited} of {psaid} cited (what was filed after the writer saw the list)")
+    print(f"checkpoints naming a node that had not changed: {sum(1 for r in rows if int(r[5]))} (nodes: {sum(int(r[5]) for r in rows)})")
+    print(f"rebuilds that lacked something (MISS): {len(misses)}")
+    for node, what in misses[-20:]:
+        print(f"  - {node}: {what}")
     return 0
 
 
@@ -1088,6 +1180,16 @@ def main() -> int:
     rp.add_argument("--keep", type=int, default=DEFAULT_KEEP)
     rp.add_argument("--no-timeline", action="store_true")
     rp.set_defaults(fn=cmd_repair)
+
+    ms = sub.add_parser("miss", help="tree trial: a rebuild lacked something the owner had to restate")
+    ms.add_argument("--project")
+    ms.add_argument("--node", help="the topic that was being rebuilt")
+    ms.add_argument("what", nargs="+", help="what was missing, in a sentence")
+    ms.set_defaults(fn=cmd_miss)
+
+    tr = sub.add_parser("trial", help="tree trial: totals of filing, untouched nodes and misses")
+    tr.add_argument("--project")
+    tr.set_defaults(fn=cmd_trial)
 
     t = sub.add_parser("timeline", help="snapshot a written file's last entry")
     t.add_argument("--file", required=True)

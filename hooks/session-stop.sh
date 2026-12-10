@@ -37,7 +37,7 @@ ACTIVITY="$MARK_DIR/activity-$KEY"
 rm -f "$ACTIVITY"                # consume it; the next vault write re-arms the reminder
 
 # The text is hooks/reflect-reminder.txt, shared with the two places Claude Code hears
-# it. It asks three things, deliberately separated by CLASS: the old single "did any
+# it. It asks two things, deliberately separated by CLASS: the old single "did any
 # reusable pattern emerge?" was asked at end-of-turn with session specifics at peak
 # salience, so it returned a situation-specific technical lesson every time — 30 of 30
 # entries, none of which ever recurred, in a file nothing read. Knowledge and disposition

@@ -136,6 +136,7 @@ emit_project() {
     # A project with a node tree is rebuilt by topic (bin/tree.py): one call returns the
     # nodes last worked in, so the lines below say that instead of "the last checkpoint".
     TREE=$(ls "$VAULT/projects/$MATCHED_PROJECT/tree/"*.md 2>/dev/null | head -1)
+    [ -f "$VAULT/projects/$MATCHED_PROJECT/intent.md" ] && TREE=""      # checkpoint.py tree_mode(): not with an intent note
 
     # After a compaction the summary is all the model has, and standing instructions
     # are what a summary loses: on 2026-11-13 an rtlgen session worked seven and a half
@@ -169,11 +170,11 @@ emit_project() {
             head+="Last session: mcp__vault-mcp__vault_checkpoint(project=\"$MATCHED_PROJECT\") rebuilds the topic last worked in, in one call: the tree nodes from the root"$'\n'
             head+="              down, the owner's words they cite, what was in flight. node=\"<id>\" rebuilds another topic instead."$'\n'
             head+="              (fallback: python3 ~/.agent-configs/bin/checkpoint.py read --project $MATCHED_PROJECT [--node <id>])."$'\n'
-            head+="              Write checkpoints ONLY with \`checkpoint.py write --node <id>\` — never append to working-context.md by hand."$'\n'
+            head+="              Write checkpoints ONLY with \`checkpoint.py write --project $MATCHED_PROJECT --node <id>\` — never append to working-context.md by hand."$'\n'
         else
             head+="Last session: mcp__vault-mcp__vault_checkpoint(project=\"$MATCHED_PROJECT\") reads the last checkpoint verbatim"$'\n'
             head+="              (fallback: python3 ~/.agent-configs/bin/checkpoint.py read --project $MATCHED_PROJECT)."$'\n'
-            head+="              Write checkpoints ONLY with \`checkpoint.py write\` — never append to working-context.md by hand."$'\n'
+            head+="              Write checkpoints ONLY with \`checkpoint.py write --project $MATCHED_PROJECT\` — never append to working-context.md by hand."$'\n'
         fi
     fi
     # Project working mode: the user's standing rulings on how THIS project is run

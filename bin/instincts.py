@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""instincts — the disposition staging queue, and its promotion path into rules/.
+"""instincts — the disposition staging queue, and its promotion path into the vault notes the SessionStart hook prints.
 
 WHAT A DISPOSITION IS, AND WHAT IT IS NOT
     A *disposition* is how the agent should work: "never state a runtime estimate you

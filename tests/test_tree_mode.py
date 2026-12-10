@@ -163,7 +163,7 @@ class TreeRead(TreeCase):
         out = self.read()
         for want in ("ROOT-BODY", "CACHE-BODY", "EXPIRY-BODY", "INFLIGHT-GOAL",
                      "ITEM-1 ", "ITEM-3 ", "ITEM-5 ", "ITEM-6 ", "ITEM-8 ", "OLD-CITED per user",
-                     "Shall the cache be per user or shared?)"):
+                     "  | Shall the cache be per user or shared?", "The owner:\nOLD-CITED per user, always"):
             self.assertIn(want, out)
         self.assertNotIn("REPLY-START", out, "a rebuild shows the end of what was answered, not all of it")
         for other in ("ROLLOUT-BODY", "ITEM-9 ", "ITEM-2 ", "ITEM-4 ", "ITEM-7 ", "OLD-UNCITED", "### User Intent"):
@@ -249,6 +249,154 @@ class TreeRead(TreeCase):
         self.assertIn("--items", out)
 
 
+class AnsweredPart(unittest.TestCase):
+    """How much of the message the owner answered a rebuild shows. It was a fixed 400
+    characters, picked without looking: on a month of transcripts that held the numbered
+    list being answered in 28% of cases. The excerpt now follows the reply's structure."""
+
+    def test_it_starts_at_the_last_numbered_list(self):
+        r = "Findings.\n\n" + "prose " * 300 + "\n\nTwo things to decide:\n\n1. Commit?\n2. Keep the log?\n   detail line\n3. Floor?\n"
+        part, cut = tree.answered_part(r)
+        self.assertTrue(cut)
+        self.assertTrue(part.startswith("1. Commit?"))
+        self.assertIn("3. Floor?", part)
+
+    def test_a_heading_before_the_list_is_included(self):
+        r = "## Results\n" + "x " * 400 + "\n\n## Decisions for you\n\nintro\n\n1. A?\n2. B?\n\nclosing remark\n"
+        part, _ = tree.answered_part(r)
+        self.assertTrue(part.startswith("## Decisions for you"))
+        self.assertIn("closing remark", part)
+
+    def test_a_short_reply_is_shown_whole(self):
+        self.assertEqual(tree.answered_part("Shall I go ahead?"), ("Shall I go ahead?", False))
+
+    def test_without_structure_it_is_the_last_lines_and_never_more_than_the_cap(self):
+        r = "\n".join(f"line {i} " + "w" * 60 for i in range(200))
+        part, cut = tree.answered_part(r)
+        self.assertTrue(cut)
+        self.assertLessEqual(len(part), tree.ANSWERED_TAIL)
+        self.assertTrue(part.startswith("line "), "the cut lands on a line start")
+        long_list = "intro\n\n" + "\n".join(f"{i}. " + "q" * 200 for i in range(1, 40))
+        self.assertLessEqual(len(tree.answered_part(long_list)[0]), tree.ANSWERED_CAP)
+
+
+class QuotesAreChecked(TreeCase):
+    """A node line that quotes the owner next to its citation already holds the words: the
+    rebuild does not reprint the message (one message was being printed whole under three
+    nodes) and instead checks the quote against the source, so a record written by an
+    agent stays grounded in what the owner typed."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("cache")
+
+    def test_a_quoted_message_is_not_reprinted_and_an_unquoted_one_is(self):
+        self.assertIn("The owner:\nOLD-CITED per user, always", self.read())       # cited, not quoted
+        (self.proj / "tree/cache.md").write_text(node("cache", "root",
+            'CACHE-BODY settled: the owner wants it "per user,\n  always" (said 2000-01-01 09:00:00).'))
+        out = self.read()
+        self.assertNotIn("The owner:\nOLD-CITED", out)
+        self.assertIn("checked against the source, so not repeated here (1): said 2000-01-01 09:00:00", out)
+        self.assertNotIn("QUOTE NOT FOUND", out)
+
+    def test_a_quote_the_owner_never_typed_is_reported_in_the_rebuild_and_at_the_write(self):
+        (self.proj / "tree/cache.md").write_text(node("cache", "root",
+            '- The owner wants it "shared between all users" (said 2000-01-01 09:00:00).\n'
+            '- Another line with "a quotation that cites nothing" is left alone.'))
+        out = self.read()
+        self.assertIn("QUOTE NOT FOUND in what it is cited from (1)", out)
+        self.assertIn('cache: "shared between all users" is not in said 2000-01-01 09:00:00', out)
+        self.assertNotIn("a quotation that cites nothing\" is not in", out)
+        self.assertIn("The owner:\nOLD-CITED per user, always", out, "an unverified quote does not hide the message")
+        p = self.write("cache", ledger=False)
+        self.assertIn('QUOTE NOT FOUND in what it is cited from: cache: "shared between all users"', p.stdout)
+
+    def test_record_items_follow_the_same_rule_and_elided_quotes_match(self):
+        (self.proj / "tree/rollout.md").write_text(node("rollout", "root",
+            'Staged: "[01-09] ... ITEM-9 said" (ledger 9); and unquoted (ledger 7).'))
+        out = self.read("--node", "rollout")
+        self.assertIn("not repeated here (1): ledger 9", out)
+        self.assertNotIn('9. [01-09] "ITEM-9 said"', out)
+        self.assertIn('7. [01-07] "ITEM-7 said"', out)
+
+
+class SecondLookAndTrial(TreeCase):
+    def backdate(self, stamp):
+        """Give the newest checkpoint an earlier time, so log entries fall after it."""
+        text = self.ctx.read_text()
+        i = text.rfind("**Written:**")
+        self.ctx.write_text(text[:i] + cp._WRITTEN_RE.sub(f"**Written:** {stamp}\n", text[i:], count=1))
+
+    def timeline(self):
+        return "\n".join(f.read_text() for f in cp.timeline_files(self.ctx))
+
+    def write_tl(self, *nodes):
+        args = ["write", "--project", "demo"]
+        for n in nodes:
+            args += ["--node", n]
+        return self.cli(*args, stdin="### Current Goal\ng\n")
+
+    def test_messages_the_writer_left_unfiled_are_shown_once_more(self):
+        """The writer's judgement that a message is not standing is the one place a statement
+        can drop out of every rebuild; the next reader sees the list again."""
+        self.write("cache"); self.backdate("1999-12-31 00:00:00")
+        self.write("cache", ledger=False); self.backdate("2000-06-01 00:00:00")
+        out = self.read()
+        self.assertIn("Typed by the owner before the checkpoint and cited by no node (1;", out)
+        self.assertIn("said 2000-01-02 09:00:00  OLD-UNCITED go ahead", out)
+        block = out[out.index("Typed by the owner before the checkpoint"):out.index("Typed by the owner since")]
+        self.assertNotIn("OLD-CITED", block)                      # that one is filed
+        self.assertNotIn("FUTURE-TAIL", block)                    # that one came after
+
+    def test_an_entry_appended_by_hand_does_not_hide_what_was_typed_since(self):
+        self.write("cache")
+        with self.ctx.open("a") as f:
+            f.write("\n---CHECKPOINT---\n\n## Checkpoint — by hand\n\n### Current Goal\nno stamp, no nodes\n")
+        out = self.read()
+        self.assertIn("FUTURE-TAIL also make it expire after a day", out)
+
+    def test_each_checkpoint_leaves_its_counts_in_the_timeline_and_trial_adds_them_up(self):
+        self.write_tl("cache"); self.backdate("1999-12-31 00:00:00")
+        old = 946684800
+        os.utime(self.proj / "tree/cache.md", (old - 10**6, old - 10**6))
+        self.write_tl("cache")
+        self.assertRegex(self.timeline(), r"tree: nodes=cache said=3 cited=1 prev_said=0 prev_cited=0 untouched=1")
+        (self.proj / "tree/rollout.md").write_text(node("rollout", "root", "filed late (said 2000-01-02 09:00)"))
+        self.write_tl("rollout")
+        self.assertRegex(self.timeline(), r"tree: nodes=rollout said=\d+ cited=\d+ prev_said=2 prev_cited=2 untouched=0")   # the 2099 entry is after it
+        self.assertEqual(self.cli("miss", "--project", "demo", "--node", "cache", "the", "expiry", "rule").returncode, 0)
+        rep = self.cli("trial", "--project", "demo").stdout
+        self.assertIn("tree checkpoints: 3", rep)
+        self.assertIn("counted again at the following checkpoint: 2 of 2 cited", rep)
+        self.assertIn("checkpoints naming a node that had not changed: 1", rep)
+        self.assertIn("rebuilds that lacked something (MISS): 1", rep)
+        self.assertIn("- cache: the expiry rule", rep)
+
+
+class TreeGuards(TreeCase):
+    def test_a_project_with_an_intent_note_stays_out_of_tree_mode(self):
+        """Delta mode (approve, then append to intent.md) and tree mode (record unconfirmed in a
+        node) claim the same statements with opposite procedures; the combination is not
+        designed, so adding a tree/ folder to such a project must not switch it over."""
+        (self.proj / "intent.md").write_text("# I\n\n## What this is\nx\n")
+        self.assertFalse(cp.tree_mode(self.ctx))
+        self.assertEqual(self.write().returncode, 0)                 # no --node demanded
+        self.assertNotIn("rebuild by topic", self.read())
+
+    def test_a_node_without_a_parent_is_reported_as_a_second_root(self):
+        (self.proj / "tree/stray.md").write_text("---\nid: stray\ntitle: no parent given\n---\n\n# stray\n")
+        p = self.write("cache")
+        self.assertIn("MORE THAN ONE ROOT in the tree: root, stray", p.stdout)
+        self.assertIn("MORE THAN ONE ROOT: root, stray", self.read())
+
+    def test_editing_the_preamble_does_not_repeat_the_digest_in_the_timeline(self):
+        self.cli("write", "--project", "demo", "--node", "cache", stdin="### Current Goal\ng\n")
+        for _ in range(3):                                           # what the Write/Edit hook runs
+            self.cli("timeline", "--file", str(self.ctx))
+        text = "\n".join(f.read_text() for f in cp.timeline_files(self.ctx))
+        self.assertEqual(text.count("Checkpoint — "), 1)
+
+
 class TreeHookLines(TreeCase):
     def hook(self, stdin=""):
         cwd = self.home / "demo"
@@ -260,7 +408,7 @@ class TreeHookLines(TreeCase):
     def test_session_start_says_one_call_rebuilds_the_topic(self):
         out = self.hook()
         self.assertIn("rebuilds the topic last worked in, in one call", out)
-        self.assertIn("checkpoint.py write --node <id>", out)
+        self.assertIn("checkpoint.py write --project demo --node <id>", out)   # without --project it would go to agent/
 
     def test_after_a_compaction_the_rebuild_is_that_one_call(self):
         out = self.hook('{"source":"compact"}')

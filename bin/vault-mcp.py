@@ -271,12 +271,12 @@ class VaultMCPServer:
                 },
                 {
                     "name": "vault_checkpoint",
-                    "description": ("Read a project's most recent working-context "
-                                    "checkpoint(s) VERBATIM — the agent's own dump of "
-                                    "goal, plan, progress, decisions, active files and "
-                                    "blockers from a previous session. Use this to "
-                                    "recover context after a compaction or across "
-                                    "sessions; it returns just the checkpoint entries, "
+                    "description": ("Recover a project's context after a compaction or "
+                                    "across sessions. For a project WITHOUT a node tree: its "
+                                    "most recent working-context checkpoint(s) VERBATIM — "
+                                    "the agent's own dump of goal, plan, progress, "
+                                    "decisions, active files and blockers from a previous "
+                                    "session; it returns just the checkpoint entries, "
                                     "not the whole working-context.md, so there is no "
                                     "reason to Read that file or to delegate the read "
                                     "to a subagent. Omit `project` for the unscoped "

@@ -37,6 +37,7 @@ from pathlib import Path
 
 VAULT = Path.home() / "obsidian_notes"
 REPLIES = "replies"
+RESEND_PREFIX = 12       # opening characters a resent message shares with the one it replaces
 MIN_REPLY = 40      # shorter assistant texts are replies to pings ("ok"), not what the owner answers
 # Not the owner's typing: harness-injected blocks, and prompts a schedule fires, which
 # by this stack's convention open with a [tag].
@@ -107,6 +108,16 @@ def _quote(reply: str) -> str:
     return "\n".join("> " + ln for ln in reply.splitlines())
 
 
+def _reply_under(path: Path, head: str) -> str:
+    """The quoted reply stored under `head` when it is the final entry of `path`, else ''."""
+    if not path.exists():
+        return ""
+    old = path.read_text(encoding="utf-8")
+    last = old.rfind("\n## ")
+    entry = old[last:].lstrip("\n") if last >= 0 else ""
+    return entry.partition("\n")[2].strip() if entry.startswith(head) else ""
+
+
 def _drop_last(path: Path, head: str) -> None:
     """Remove the final entry of `path` if it is the one under `head`."""
     if not path.exists():
@@ -132,13 +143,22 @@ def append(vault: Path, project: str | None, when: datetime, session: str, promp
     old = path.read_text(encoding="utf-8") if path.exists() else ""
     if head in old:
         return None
-    # A message interrupted and sent again, usually with a few words added: the later
-    # version replaces the earlier one (same session, same opening words, last entry).
+    # A message interrupted, edited and sent again: the later version replaces the earlier.
+    # Measured over 688 owner messages (2026-12-09): 47 followed another one with no reply
+    # in between, and 46 of those were such resends, sharing 16 to 1,618 opening characters
+    # (the edit is often early: "yes, i like the first one" became "yes, i like the
+    # recommended one"); the one real follow-up shared none. So: same session, same answered
+    # reply, and at least RESEND_PREFIX opening characters in common. The earlier rule
+    # (120 characters of the first line) missed the edits made before that point.
     last = old.rfind("\n## ")
     if last >= 0 and f"· session {session[:8]}\n" in old[last:]:
-        prev = [ln for ln in old[last:].lstrip("\n").splitlines()[1:] if ln.strip()]
-        if prev and prev[0][:120] == prompt.strip().splitlines()[0][:120]:
-            _drop_last(rpath, old[last:].lstrip("\n").splitlines()[0])
+        prev_head, _, prev_text = old[last:].lstrip("\n").partition("\n")
+        a, b = prev_text.strip(), prompt.strip()
+        k = 0
+        while k < min(len(a), len(b)) and a[k] == b[k]:
+            k += 1
+        if k >= min(RESEND_PREFIX, len(a), len(b)) and k > 0 and _reply_under(rpath, prev_head) == _quote(reply):
+            _drop_last(rpath, prev_head)
             old = old[:last].rstrip("\n") + "\n"
     if not old:
         folder.mkdir(parents=True, exist_ok=True)
