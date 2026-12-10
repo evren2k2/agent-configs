@@ -72,3 +72,14 @@ The user is not looking at the workplan. Set the context first, in words: what t
 - Right: "The step that was meant to make the certificate key ignore docs-only commits failed again: the per-block key still includes the harness digest, so the unchanged blocks re-keyed (D3, interacting with A1)."
 
 This applies to every status update, every escalation, and every question put to the user, especially when several steps run in parallel.
+
+## 6. Thoroughness
+
+**A decision is not finished because it looks reasonable. Check it, and understand its effects.**
+
+Before calling work done:
+- Base every choice the user did not specify (what is kept or dropped, a constant, a threshold, a default) on evidence, such as a measurement on real data of what it has to cover. A number that was picked is not yet a number that is right.
+- Follow the change into what it touches: the instructions, code and data that interact with it, and how it behaves at realistic scale.
+- Report what you chose, why, and what you found, so the user is not left to discover what the work does.
+
+Doing it properly once costs less than a "good enough" version whose problems surface later.
