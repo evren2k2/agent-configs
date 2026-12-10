@@ -248,9 +248,21 @@ def render(ctx: Path, *, label: str, header: str, state: str, ledger: dict[int, 
     tail_kept.reverse()
     cited_kept, cited_left = _fit(cited, room - sum(len(b) + 2 for b in tail_kept))
 
+    # Say how much of the record no node cites at all: on a project whose record has not
+    # been filed into its tree yet, an honest rebuild must not read as a complete one.
+    everywhere: set[int] = set()
+    for n in nodes.values():
+        everywhere.update(ledger_cites(n["body"]))
+    loose = [i for i in ledger if i not in everywhere]
     total = len(ledger)
     line = (f"{'=' * 8} The owner's words these nodes cite ({len(cited)} cited"
-            + (f"; the record holds {total} numbered items, the rest belong to other topics" if total else "") + ")")
+            + (f"; the record holds {total} numbered items" if total else "") + ")")
+    if loose:
+        line += (f"\n{len(loose)} of the {total} record items are cited by NO node, so no rebuild shows them"
+                 + (": most of the record is not filed into the tree yet. Until it is, treat this rebuild as "
+                    "incomplete and look things up" if len(loose) * 2 > total else "; they were left out when the "
+                    "record was filed, or are new")
+                 + f" (`checkpoint.py read --project {label} --items <n,n,…>`, or search working-context).")
     if cited_left:
         line += (f"\n{MORE}{cited_left} more cited by the nodes closer to the root did not fit: "
                  f"`checkpoint.py read --project {label} --items <n,n,…>` prints named ones.")

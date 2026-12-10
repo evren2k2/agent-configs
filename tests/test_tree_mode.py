@@ -171,6 +171,18 @@ class TreeRead(TreeCase):
         self.assertLess(out.index("ROOT-BODY"), out.index("CACHE-BODY"))
         self.assertLess(out.index("CACHE-BODY"), out.index("EXPIRY-BODY"))
 
+    def test_a_record_not_yet_filed_into_the_tree_is_called_incomplete(self):
+        """A project that gets a tree before its record is filed (flop-theory: 36 nodes, none
+        citing its record) must not get a rebuild that reads as complete."""
+        self.write("cache")
+        self.assertIn("3 of the 9 record items are cited by NO node", self.read())     # 2, 4, 7
+        self.assertNotIn("treat this rebuild as incomplete", self.read())
+        for f in ("cache", "cache-expiry", "rollout"):
+            (self.proj / f"tree/{f}.md").write_text(node(f, "root" if f != "cache-expiry" else "cache", "no citations"))
+        out = self.read()
+        self.assertIn("8 of the 9 record items are cited by NO node", out)
+        self.assertIn("treat this rebuild as incomplete", out)
+
     def test_what_the_owner_typed_after_the_checkpoint_is_shown_as_unfiled(self):
         self.write("cache")
         out = self.read()
