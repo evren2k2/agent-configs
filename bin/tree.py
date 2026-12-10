@@ -35,7 +35,9 @@ from pathlib import Path
 
 TREE_DIR, SAID_DIR = "tree", "said"
 MORE = "… "
-REPLY_SHOWN = 300          # of the message an owner's entry answers, when printed in a rebuild
+REPLIES = "replies"        # said/replies/YYYY-MM.md: what each message answered (bin/said.py)
+REPLY_SHOWN = 400          # of that answered message, in a rebuild: its END, where what is put to
+                           # the owner usually sits (an assumption; the whole is one lookup away)
 
 _FM_RE = re.compile(r"\A---\n(.*?)\n---[ \t]*\n?", re.S)
 _LEDGER_CITE = re.compile(r"\bledger\s+(\d+(?:\s*(?:,|and|to|–|-)\s*\d+)*)", re.I)
@@ -120,9 +122,20 @@ def said_cites(text: str) -> list[str]:
 
 
 # ------------------------------------------------------------------ the message log
+def _entries(f: Path, since: str | None = None) -> list[tuple[str, str]]:
+    """(time, body) for each entry of one monthly file."""
+    if not f.is_file():
+        return []
+    text = f.read_text(encoding="utf-8")
+    heads = list(_SAID_HEAD.finditer(text))
+    return [(h.group(1), text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)].strip())
+            for i, h in enumerate(heads) if not (since and h.group(1) <= since)]
+
+
 def said_entries(ctx: Path, months: set[str] | None = None, since: str | None = None) -> list[dict]:
-    """Entries of the project's message log, oldest first. `months` (YYYY-MM) or `since`
-    (a stamp) limits which monthly files are opened, so a lookup never reads the whole log."""
+    """Entries of the project's message log, oldest first, each with the message it
+    answered. `months` (YYYY-MM) or `since` (a time) limits which monthly files are opened,
+    so a lookup never reads the whole log."""
     d = ctx.parent / SAID_DIR
     out: list[dict] = []
     if not d.is_dir():
@@ -132,30 +145,22 @@ def said_entries(ctx: Path, months: set[str] | None = None, since: str | None = 
             continue
         if since and f.stem < since[:7]:
             continue
-        text = f.read_text(encoding="utf-8")
-        heads = list(_SAID_HEAD.finditer(text))
-        for i, h in enumerate(heads):
-            if since and h.group(1) <= since:
-                continue
-            body = text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)].strip()
-            reply = ""
-            if body.startswith("In reply to:"):
-                lines = body.splitlines()[1:]
-                k = 0
-                while k < len(lines) and lines[k].startswith(">"):
-                    k += 1
-                reply = "\n".join(ln[1:].lstrip() for ln in lines[:k]).strip()
-                body = "\n".join(lines[k:]).strip()
-            out.append({"stamp": h.group(1), "reply": reply, "text": body, "file": f})
+        said = _entries(f, since)
+        if not said:
+            continue
+        replies = {t: "\n".join(ln[2:] if ln.startswith("> ") else ln.lstrip(">") for ln in body.splitlines())
+                   for t, body in _entries(d / REPLIES / f.name, since)}
+        out += [{"stamp": t, "text": body, "reply": replies.get(t, ""), "file": f} for t, body in said]
     return out
 
 
-def _said_block(e: dict) -> str:
+def _said_block(e: dict, whole_reply: bool = False) -> str:
+    if whole_reply and e["reply"]:
+        return f"said {e['stamp']}, in reply to:\n{e['reply']}\n\nThe owner:\n{e['text']}"
     reply = re.sub(r"\s+", " ", e["reply"])
     ctx_line = ""
     if reply:
-        ctx_line = (f"  (in reply to: {reply[:REPLY_SHOWN]}"
-                    + (f"{MORE}" if len(reply) > REPLY_SHOWN else "") + ")\n")
+        ctx_line = (f"  (in reply to: {MORE if len(reply) > REPLY_SHOWN else ''}{reply[-REPLY_SHOWN:]})\n")
     return f"said {e['stamp']}:\n{ctx_line}{e['text']}"
 
 
@@ -170,8 +175,10 @@ def _fit(blocks: list[str], room: int) -> tuple[list[str], int]:
     return kept, len(blocks) - len(kept)
 
 
-def quotes(ctx: Path, ledger: dict[int, str], nums: list[int], stamps: list[str]) -> tuple[list[str], list[str]]:
-    """The cited texts -> (blocks, citations that resolved to nothing)."""
+def quotes(ctx: Path, ledger: dict[int, str], nums: list[int], stamps: list[str],
+           whole_reply: bool = False) -> tuple[list[str], list[str]]:
+    """The cited texts -> (blocks, citations that resolved to nothing). `whole_reply`
+    prints the message each log entry answered in full instead of its last lines."""
     blocks, missing = [], []
     for n in nums:
         if n in ledger:
@@ -185,7 +192,7 @@ def quotes(ctx: Path, ledger: dict[int, str], nums: list[int], stamps: list[str]
             by_month[month] = said_entries(ctx, months={month})
         hit = next((e for e in by_month[month] if e["stamp"].startswith(s)), None)
         if hit:
-            blocks.append(_said_block(hit))
+            blocks.append(_said_block(hit, whole_reply))
         else:
             missing.append(f"said {s}")
     return blocks, missing

@@ -522,7 +522,7 @@ def render_items(ctx: Path, entries: list[str], items: str, budget: int = DEFAUL
     for s_ in stamps:
         rest = rest.replace(s_, " ")
     nums = tree.ledger_cites("ledger " + ", ".join(re.findall(r"\d+(?:\s*(?:to|–|-)\s*\d+)?", re.sub(r"said", " ", rest))))
-    blocks, missing = tree.quotes(ctx, ledger_map(entries[-1]), nums, stamps)
+    blocks, missing = tree.quotes(ctx, ledger_map(entries[-1]), nums, stamps, whole_reply=True)
     kept, left = tree._fit(blocks, budget - 400)
     out = "\n\n".join(kept) if kept else "(nothing found)"
     if left:

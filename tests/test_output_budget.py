@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -283,12 +284,22 @@ class SaidLogTests(unittest.TestCase):
             if (self.home / "obsidian_notes/projects/demo/said").is_dir() else []
         return files[0].read_text(encoding="utf-8") if files else ""
 
+    def replies(self):
+        files = sorted((self.home / "obsidian_notes/projects/demo/said/replies").glob("*.md"))
+        return files[0].read_text(encoding="utf-8") if files else ""
+
     def test_a_message_is_logged_verbatim_with_what_it_answers(self):
         text = self.capture("1. B, because A was ruled out\n2. yes — ship it")
         self.assertIn("1. B, because A was ruled out\n2. yes — ship it", text)
-        self.assertIn("> Two questions for you before I continue: 1. A or B? 2. ship?", text)
-        self.assertNotIn("> ok", text, "a reply to a ping is not what the owner answers")
-        self.assertNotIn("SUBAGENT", text)
+        # The owner's file holds the owner's words only; what they answered is in replies/,
+        # under the same time heading.
+        self.assertNotIn("Two questions for you", text)
+        answered = self.replies()
+        self.assertIn("> Two questions for you before I continue: 1. A or B? 2. ship?", answered)
+        self.assertNotIn("> ok", answered, "a reply to a ping is not what the owner answers")
+        self.assertNotIn("SUBAGENT", answered)
+        head = re.search(r"(?m)^## .*$", text).group(0)
+        self.assertIn(head, answered)
         self.assertIn("session sess-123", text)
         self.assertTrue(text.startswith("---\ndate: "), "the month file must carry vault frontmatter")
         self.assertIn("project: demo", text)
@@ -305,6 +316,7 @@ class SaidLogTests(unittest.TestCase):
         text = self.capture("same opening words, first try\nand a line added before sending again")
         self.assertEqual(text.count("same opening words"), 1, "the later version replaces the earlier")
         self.assertIn("a line added before sending again", text)
+        self.assertEqual(self.replies().count("\n## 20"), 1, "and so does what it answered")
         time.sleep(1.1)
         self.assertEqual(self.capture("a different message").count("## 20"), 2)
 
@@ -317,13 +329,17 @@ class SaidLogTests(unittest.TestCase):
         hooks = json.loads((REPO / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
         self.assertIn("said.py capture", hooks["UserPromptSubmit"][0]["hooks"][0]["command"])
 
-    def test_a_long_answered_message_keeps_its_head_and_its_end(self):
-        import said
-        q = said._quote("HEAD " + "x" * 9000 + " the decisions for you: 1. TAIL")
-        self.assertIn("HEAD", q)
-        self.assertIn("1. TAIL", q)
-        self.assertIn("[…]", q)
-        self.assertLess(len(q), 4600)
+    def test_a_long_answered_message_is_kept_whole(self):
+        """Measured 2026-12-09: 29% of the answered messages were longer than the excerpt
+        first stored, and lost a median 36% from their middle: the part being answered."""
+        long = "HEAD " + "x" * 9000 + " MIDDLE-POINT-3 " + "y" * 9000 + " the decisions for you: 1. TAIL"
+        with self.transcript.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": long}]}}) + "\n")
+        self.capture("3. agreed")
+        answered = self.replies()
+        for part in ("HEAD", "MIDDLE-POINT-3", "1. TAIL"):
+            self.assertIn(part, answered)
+        self.assertNotIn("[…]", answered)
 
 
 class HookClampTests(unittest.TestCase):

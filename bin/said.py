@@ -12,10 +12,19 @@ points here for the words; it does not copy them.
   said.py capture              UserPromptSubmit hook: stdin is the hook JSON
   said.py backfill [--project P]   one-off: fill the log from the Claude Code transcripts
 
-Each entry is the owner's message verbatim, under the time and session, with the
-assistant message it answers quoted above it — a reply like "1. yes 2. no" means nothing
-without the question. Entries go to projects/<p>/said/YYYY-MM.md (agent/said/ when the
-working directory maps to no project).
+Two files per month, both written here and by nothing else:
+
+  projects/<p>/said/YYYY-MM.md           the owner's messages, verbatim, and only those
+  projects/<p>/said/replies/YYYY-MM.md   the assistant message each one answers, in full,
+                                         under the same time heading
+
+(agent/said/ when the working directory maps to no project.) A reply like "1. yes 2. no"
+means nothing without the question, so the answered message is kept; it is kept apart and
+whole because, measured over 583 owner messages on 2026-12-09, the answered messages were
+2.6 times the owner's text and 29% of them were longer than the 4,000-character excerpt
+first stored inline, which cut a median 36% out of their middle. The replies file is never
+searched (bin/vault_embed.py leaves it out of the index) and never loaded: a reader looks
+one reply up by its time.
 """
 from __future__ import annotations
 
@@ -27,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 
 VAULT = Path.home() / "obsidian_notes"
-REPLY_HEAD, REPLY_TAIL = 1_000, 3_000      # how much of the answered message is quoted
+REPLIES = "replies"
 MIN_REPLY = 40      # shorter assistant texts are replies to pings ("ok"), not what the owner answers
 # Not the owner's typing: harness-injected blocks, and prompts a schedule fires, which
 # by this stack's convention open with a [tag].
@@ -94,15 +103,31 @@ def last_assistant_text(transcript: str) -> str:
 
 
 def _quote(reply: str) -> str:
-    if len(reply) > REPLY_HEAD + REPLY_TAIL + 200:
-        reply = reply[:REPLY_HEAD].rstrip() + "\n[…]\n" + reply[-REPLY_TAIL:].lstrip()
+    """Quoted line by line, so a heading inside a reply is never read as an entry."""
     return "\n".join("> " + ln for ln in reply.splitlines())
+
+
+def _drop_last(path: Path, head: str) -> None:
+    """Remove the final entry of `path` if it is the one under `head`."""
+    if not path.exists():
+        return
+    old = path.read_text(encoding="utf-8")
+    last = old.rfind("\n## ")
+    if last >= 0 and old[last:].lstrip("\n").startswith(head):
+        path.write_text(old[:last].rstrip("\n") + "\n", encoding="utf-8")
+
+
+def _header(when: datetime, project: str | None, title: str, note: str) -> str:
+    return (f"---\ndate: {when:%Y-%m}-01\ntags: [agent_util, said-log]\ntype: log\nstatus: active\n"
+            + (f"project: {project}\n" if project else "")
+            + f"---\n\n# {title}, {when:%Y-%m}" + (f" ({project})" if project else "") + f"\n\n{note}\n")
 
 
 def append(vault: Path, project: str | None, when: datetime, session: str, prompt: str, reply: str) -> Path | None:
     """Append one entry; a no-op if this time and session are already in the month's file."""
     folder = (vault / "projects" / project / "said") if project else (vault / "agent" / "said")
     path = folder / f"{when:%Y-%m}.md"
+    rpath = folder / REPLIES / f"{when:%Y-%m}.md"
     head = f"## {when:%Y-%m-%d %H:%M:%S} · session {session[:8]}"
     old = path.read_text(encoding="utf-8") if path.exists() else ""
     if head in old:
@@ -111,20 +136,28 @@ def append(vault: Path, project: str | None, when: datetime, session: str, promp
     # version replaces the earlier one (same session, same opening words, last entry).
     last = old.rfind("\n## ")
     if last >= 0 and f"· session {session[:8]}\n" in old[last:]:
-        prev = [ln for ln in old[last:].lstrip("\n").splitlines()[1:]
-                if ln.strip() and not ln.startswith(">") and ln != "In reply to:"]
+        prev = [ln for ln in old[last:].lstrip("\n").splitlines()[1:] if ln.strip()]
         if prev and prev[0][:120] == prompt.strip().splitlines()[0][:120]:
+            _drop_last(rpath, old[last:].lstrip("\n").splitlines()[0])
             old = old[:last].rstrip("\n") + "\n"
     if not old:
         folder.mkdir(parents=True, exist_ok=True)
-        old = (f"---\ndate: {when:%Y-%m}-01\ntags: [agent_util, said-log]\ntype: log\nstatus: active\n"
-               + (f"project: {project}\n" if project else "")
-               + f"---\n\n# What the owner typed, {when:%Y-%m}" + (f" ({project})" if project else "")
-               + "\n\nWritten by `bin/said.py` from a hook. Verbatim. Never loaded whole: search it "
-                 "(vault_semantic_search with `folder`), or cite an entry by its time.\n")
-    entry = f"\n{head}\n\n" + (f"In reply to:\n{_quote(reply)}\n\n" if reply else "") + prompt.strip() + "\n"
+        old = _header(when, project, "What the owner typed",
+                      "Written by `bin/said.py` from a hook. Verbatim, and only the owner's words. Never "
+                      "loaded whole: search it (vault_semantic_search with `folder`), or cite an entry by "
+                      f"its time. The message each entry answers is in `{REPLIES}/{when:%Y-%m}.md` under the same time.")
     with path.open("w", encoding="utf-8") as f:
-        f.write(old + entry)
+        f.write(old + f"\n{head}\n\n{prompt.strip()}\n")
+    if reply:
+        rold = rpath.read_text(encoding="utf-8") if rpath.exists() else ""
+        if not rold:
+            rpath.parent.mkdir(parents=True, exist_ok=True)
+            rold = _header(when, project, "What the owner's messages answered",
+                           "Written by `bin/said.py` from a hook: the assistant message that preceded each "
+                           f"entry of `../{when:%Y-%m}.md`, in full, under the same time. Not searched, never "
+                           "loaded whole: look one up by its time.")
+        with rpath.open("w", encoding="utf-8") as f:
+            f.write(rold + f"\n{head}\n\n{_quote(reply)}\n")
     return path
 
 

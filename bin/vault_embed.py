@@ -137,40 +137,45 @@ def _body_text(raw_text: str) -> str:
     return "\n".join(lines[start:]).strip()
 
 
-# The log of the owner's messages (bin/said.py, projects/<p>/said/YYYY-MM.md) is searched
-# differently from notes, for two reasons measured on 2026-12-09:
-#   * each entry quotes the assistant reply it answers, and those quotes were 39k of the
-#     59k characters of the first log. They are fluent prose on exactly what the notes
-#     cover: a search scoped to the project returned four of four passages from the log,
-#     most of them the assistant's own words. Only the owner's words are indexed; the
-#     quotes stay in the file, where an entry is read in context.
+# The log of the owner's messages (bin/said.py) is searched differently from notes, for
+# two reasons measured on 2026-12-09:
+#   * the assistant replies those messages answer are 2.6 times the owner's text and are
+#     fluent prose on exactly what the notes cover: while they were stored inline, a search
+#     scoped to the project returned four of four passages from the log, most of them the
+#     assistant's own words. They now live in said/replies/ and are NOT indexed at all.
 #   * the log grows with everything typed, most of it procedural. Its passages therefore
 #     never take a note's place in a result: an unscoped search returns its k note
 #     passages and at most LOG_SLOTS from the log, and those only when they score at
 #     least as well as the weakest note passage returned.
 _MESSAGE_LOG = re.compile(r"(?:^|/)said/\d{4}-\d{2}\.md$")
+_REPLY_LOG = re.compile(r"(?:^|/)said/replies/")
 LOG_SLOTS = 2
 LOG_SOURCE = "owner-message-log"
+
+
+# A minimum score, per embedding model, below which a passage is not returned. Baseline of
+# 2026-12-09 with bge-small: in 104 real searches from a month of transcripts no unscoped
+# or folder-scoped search returned a passage under 0.666; 20 off-topic queries topped out
+# between 0.54 and 0.68 (median 0.61). The floor therefore removes what is unrelated and
+# costs real lookups nothing. What it cannot do: a technical query about something the
+# vault does not hold scored 0.66 to 0.76, and passages an agent went on to open scored
+# no higher than the ones it ignored (median 0.735 against 0.747). The score separates
+# related from unrelated, not useful from related. A search inside ONE note is exempt:
+# there the caller wants the best passage of that note whatever it scores (the only two
+# real searches under the floor were of that kind, and their passages were opened).
+SCORE_FLOORS = {"BAAI/bge-small-en-v1.5": 0.65}
+
+
+def score_floor(model_name: str | None) -> float:
+    return SCORE_FLOORS.get(model_name or "", 0.0)
 
 
 def is_message_log(rel_path: str) -> bool:
     return bool(_MESSAGE_LOG.search(rel_path.replace("\\", "/")))
 
 
-def owner_text(raw_text: str) -> str:
-    """A message-log file with every quoted reply blanked out, line for line, so the
-    line numbers of what remains still point into the file."""
-    out, quoting = [], False
-    for line in raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if line.strip() == "In reply to:":
-            quoting = True
-            out.append("")
-        elif quoting and line.startswith(">"):
-            out.append("")
-        else:
-            quoting = False
-            out.append(line)
-    return "\n".join(out)
+def is_reply_log(rel_path: str) -> bool:
+    return bool(_REPLY_LOG.search(rel_path.replace("\\", "/")))
 
 
 def chunk_note(raw_text: str, max_words: int = MAX_CHUNK_WORDS) -> list[tuple[str, int, int]]:
@@ -285,8 +290,8 @@ def build_vectors(vault_path, index: dict, model_name: str = DEFAULT_MODEL,
             raw = _read_raw(vault_path, n["path"])
         except (OSError, UnicodeDecodeError):
             continue  # unreadable note — drop it from the store
-        if is_message_log(n["path"]):
-            raw = owner_text(raw)       # hashed and chunked without the quoted replies
+        if is_reply_log(n["path"]):
+            raw = ""                    # kept on disk for context; never a search result
         current[key] = (raw, n["path"], content_hash(_body_text(raw)))
 
     old_hashes = old_meta.get("hashes", {})
@@ -375,7 +380,8 @@ def build_vectors(vault_path, index: dict, model_name: str = DEFAULT_MODEL,
 
 def search(query: str, vault_path=None, model_name: str = DEFAULT_MODEL,
            k: int = 10, encode=None, store=None, path: str | None = None,
-           folder: str | None = None) -> list[dict]:
+           folder: str | None = None, min_score: float = 0.0,
+           info: dict | None = None) -> list[dict]:
     """Top-k note *paragraphs* by cosine similarity to `query`.
 
     Unlike a note-level search, several paragraphs from the same note can
@@ -398,6 +404,10 @@ def search(query: str, vault_path=None, model_name: str = DEFAULT_MODEL,
     Passages of the owner's message log come on top of the k, at most LOG_SLOTS of
     them, marked `source`; see is_message_log above. Aim the search at the log
     (its file as `path`, or a `said` folder) to rank it like any other note.
+
+    `min_score` drops passages scoring below it (see SCORE_FLOORS; the caller chooses,
+    the default here is none). `info`, when given, is filled with how many of the k were
+    withheld for that reason and the best score among them.
     """
     if store is None:
         store = load_store(vault_path, model_name)
@@ -423,10 +433,20 @@ def search(query: str, vault_path=None, model_name: str = DEFAULT_MODEL,
     # A search aimed at the log itself (one of its files, or a said/ folder) is plain top-k.
     aimed = (path is not None and is_message_log(path)) or \
             (folder is not None and (folder.strip("/") + "/").endswith("said/"))
+    sc = lambda i: float(vectors[i] @ q)
+
+    def cut(rows):
+        kept = [i for i in rows if sc(i) >= min_score]
+        if info is not None and len(kept) < len(rows):
+            info["withheld"] = len(rows) - len(kept)
+            info["best_withheld"] = max(sc(i) for i in rows if sc(i) < min_score)
+        return kept
+
     if aimed:
-        return [dict(chunks[i], score=float(vectors[i] @ q)) for i in ranked[:k]]
-    notes = [i for i in ranked if not is_message_log(chunks[i]["path"])][:k]
-    floor = float(vectors[notes[-1]] @ q) if len(notes) == k else float("-inf")
+        return [dict(chunks[i], score=sc(i)) for i in cut(list(ranked[:k]))]
+    top = [i for i in ranked if not is_message_log(chunks[i]["path"])][:k]
+    notes = cut(top)
+    floor = max(sc(top[-1]) if len(top) == k else float("-inf"), min_score)
     said = [i for i in ranked if is_message_log(chunks[i]["path"])
             and float(vectors[i] @ q) >= floor][:LOG_SLOTS]
     hits = [dict(chunks[i], score=float(vectors[i] @ q)) for i in notes] + \

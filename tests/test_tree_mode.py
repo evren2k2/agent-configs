@@ -34,9 +34,6 @@ tags: [agent_util, said-log]
 
 ## 2000-01-01 09:00:00 · session aaaaaaaa
 
-In reply to:
-> Shall the cache be per user or shared?
-
 OLD-CITED per user, always
 
 ## 2000-01-02 09:00:00 · session aaaaaaaa
@@ -45,10 +42,18 @@ OLD-UNCITED go ahead
 
 ## 2099-01-01 09:00:00 · session bbbbbbbb
 
-In reply to:
-> Done. Anything else?
-
 FUTURE-TAIL also make it expire after a day
+"""
+
+REPLIES = """---
+tags: [agent_util, said-log]
+---
+
+## 2000-01-01 09:00:00 · session aaaaaaaa
+
+> REPLY-START """ + "filler " * 200 + """
+> ## A heading inside the reply
+> Shall the cache be per user or shared?
 """
 
 
@@ -67,6 +72,8 @@ class TreeCase(unittest.TestCase):
         (t / "cache-expiry.md").write_text(node("cache-expiry", "cache", "EXPIRY-BODY open: how long (ledger 8)."))
         (t / "rollout.md").write_text(node("rollout", "root", "ROLLOUT-BODY staged (ledger 9)."))
         (self.proj / "said/2000-01.md").write_text(SAID.split("## 2099")[0])
+        (self.proj / "said/replies").mkdir()
+        (self.proj / "said/replies/2000-01.md").write_text(REPLIES)
         (self.proj / "said/2099-01.md").write_text("---\ntags: [agent_util]\n---\n\n## 2099" + SAID.split("## 2099")[1])
         self.env = {"HOME": str(self.home), "PATH": os.environ["PATH"]}
 
@@ -156,8 +163,9 @@ class TreeRead(TreeCase):
         out = self.read()
         for want in ("ROOT-BODY", "CACHE-BODY", "EXPIRY-BODY", "INFLIGHT-GOAL",
                      "ITEM-1 ", "ITEM-3 ", "ITEM-5 ", "ITEM-6 ", "ITEM-8 ", "OLD-CITED per user",
-                     "in reply to: Shall the cache be per user or shared?"):
+                     "Shall the cache be per user or shared?)"):
             self.assertIn(want, out)
+        self.assertNotIn("REPLY-START", out, "a rebuild shows the end of what was answered, not all of it")
         for other in ("ROLLOUT-BODY", "ITEM-9 ", "ITEM-2 ", "ITEM-4 ", "ITEM-7 ", "OLD-UNCITED", "### User Intent"):
             self.assertNotIn(other, out, "another topic's content must not be in this rebuild")
         self.assertLess(out.index("ROOT-BODY"), out.index("CACHE-BODY"))
@@ -192,6 +200,13 @@ class TreeRead(TreeCase):
             self.assertIn(want, out)
         self.assertNotIn("ITEM-3 ", out)
         self.assertIn("Not found: ledger 44", self.read("--items", "44"))
+
+    def test_a_named_log_entry_comes_with_the_whole_message_it_answered(self):
+        self.write("cache")
+        out = self.read("--items", "2000-01-01 09:00:00")
+        for want in ("REPLY-START", "## A heading inside the reply", "Shall the cache be per user or shared?",
+                     "The owner:\nOLD-CITED per user, always"):
+            self.assertIn(want, out)
 
     def test_the_rebuild_does_not_grow_with_what_other_topics_have_recorded(self):
         """The scaling rule: a project of arbitrary size. 400 more record items, 60 more

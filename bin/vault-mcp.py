@@ -241,8 +241,13 @@ class VaultMCPServer:
                                     "match a concept by meaning, across all projects, each "
                                     "with its file path and line range. Multiple passages "
                                     "from the same note may appear. Each hit carries a cosine "
-                                    "`score` (~1.0 strong, <0.3 weak — semantic search always "
-                                    "returns a top-k, so judge by the score). Complements "
+                                    "`score`. With the current model the scale is narrow: "
+                                    "text unrelated to the query scores about 0.55-0.65, "
+                                    "related text 0.67-0.87, and passages under 0.65 are "
+                                    "withheld (the result says how many; `min_score=0` shows "
+                                    "them). A high score means related, not useful: read the "
+                                    "passage. An empty result means the vault probably holds "
+                                    "nothing on the query. Complements "
                                     "vault_find (BM25 lexical); prefer vault_find for exact "
                                     "symbol/name/project-ID lookups. Pass `note` to search "
                                     "inside one note (a Tier-2 read of a large note) or "
@@ -257,7 +262,9 @@ class VaultMCPServer:
                             "note": {"type": "string",
                                      "description": "Optional: only this note (stem, qualified key or path)"},
                             "folder": {"type": "string",
-                                       "description": "Optional: only notes under this vault-relative folder, recursively (e.g. projects/rtlgen/evaluation)"}
+                                       "description": "Optional: only notes under this vault-relative folder, recursively (e.g. projects/rtlgen/evaluation)"},
+                            "min_score": {"type": "number",
+                                          "description": "Optional: withhold passages scoring below this. Default: the model's floor (0.65), none when `note` is given. 0 shows everything."}
                         },
                         "required": ["query"]
                     }
@@ -493,8 +500,14 @@ class VaultMCPServer:
         folder = (args.get("folder") or "").strip().strip("/").removeprefix("./") or None
         import vault_embed
         encode, store = sem
+        # The floor is the model's own (vault_embed.SCORE_FLOORS). A search inside one
+        # note is exempt: there the best passage of that note is wanted whatever it scores.
+        floor = args.get("min_score")
+        if floor is None:
+            floor = 0.0 if path else vault_embed.score_floor(store[1].get("model"))
+        info: dict = {}
         hits = vault_embed.search(query, k=limit, encode=encode, store=store,
-                                  path=path, folder=folder)
+                                  path=path, folder=folder, min_score=float(floor), info=info)
         results = []
         for h in hits:
             n = idx["notes"].get(h["key"])
@@ -511,6 +524,12 @@ class VaultMCPServer:
                 # What the owner typed (bin/said.py), not a note: shown in addition to
                 # the `limit` note passages, never instead of one.
                 results[-1]["source"] = h["source"]
+        if info.get("withheld"):
+            results.append({"note": (
+                f"{info['withheld']} more passage(s) scored below the floor of {floor:g} (best "
+                f"{info['best_withheld']:.3f}) and are not shown: with this model that is the range of "
+                f"text unrelated to the query" + ("" if results else ", so the vault probably holds nothing on it")
+                + ". Pass min_score=0 to see them.")})
         return {"content": [{"type": "text", "text": json.dumps(results, indent=1, ensure_ascii=False)}]}
 
     def run(self):

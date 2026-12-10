@@ -304,9 +304,31 @@ class SemanticScopeTests(unittest.TestCase):
         self.srv._ensure_semantic = lambda idx: (stub_encode, store)
 
     def search(self, **args):
+        args.setdefault("min_score", 0)         # the stub encoder's scores mean nothing
         out = self.srv.tool_semantic_search(self.idx, dict(query="cache", limit=10, **args))
         text = out["content"][0]["text"]
         return text if text.startswith("Error") else {h["path"] for h in json.loads(text)}
+
+    def raw(self, **args):
+        out = self.srv.tool_semantic_search(self.idx, dict(query="cache", limit=10, **args))
+        return json.loads(out["content"][0]["text"])
+
+    def test_passages_under_the_models_floor_are_withheld_and_counted(self):
+        """Baseline 2026-12-09: no real unscoped search returned a passage under 0.666 and
+        off-topic queries topped out near 0.61, so under 0.65 is unrelated text. The result
+        must say what it left out, or an empty answer reads as a broken tool."""
+        import vault_embed
+        self.assertEqual(vault_embed.score_floor(vault_embed.DEFAULT_MODEL), 0.65)
+        res = self.raw()                                    # stub scores are all under the floor
+        self.assertEqual([h for h in res if "path" in h], [])
+        self.assertIn("3 more passage(s) scored below the floor of 0.65", res[-1]["note"])
+        self.assertIn("probably holds nothing", res[-1]["note"])
+        self.assertIn("min_score=0", res[-1]["note"])
+        self.assertEqual(len([h for h in self.raw(min_score=0) if "path" in h]), 3)
+
+    def test_a_search_inside_one_note_has_no_floor(self):
+        res = self.raw(note="agent/session-log")
+        self.assertEqual([h["path"] for h in res], ["agent/session-log.md"])
 
     def test_note_by_vault_path(self):
         self.assertEqual(self.search(note="agent/session-log"), {"agent/session-log.md"})

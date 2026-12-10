@@ -267,7 +267,6 @@ class MessageLogTests(EmbedTestCase):
 
     LOG = ("---\ntags: [agent_util, said-log]\n---\n\n# What the owner typed\n\n"
            "## 2026-03-04 14:21:07 · session aaaaaaaa\n\n"
-           "In reply to:\n> zebra zebra zebra the reply talks about zebra caches\n> zebra again\n\n"
            "owner wants the zebra cache per user\n\n"
            "## 2026-03-04 15:00:00 · session aaaaaaaa\n\n"
            "owner says zebra expiry is one day\n\n"
@@ -281,26 +280,23 @@ class MessageLogTests(EmbedTestCase):
             (self.tmp / f"projects/demo/n{i}.md").write_text(_note(f"N{i}", body), encoding="utf-8")
         (self.tmp / "projects/demo/said").mkdir()
         (self.tmp / "projects/demo/said/2026-03.md").write_text(self.LOG, encoding="utf-8")
+        (self.tmp / "projects/demo/said/replies").mkdir()
+        (self.tmp / "projects/demo/said/replies/2026-03.md").write_text(
+            "---\ntags: [agent_util, said-log]\n---\n\n# What the owner's messages answered\n\n"
+            "## 2026-03-04 14:21:07 · session aaaaaaaa\n\n"
+            "> zebra zebra zebra the reply talks about zebra caches\n> zebra again\n", encoding="utf-8")
         self.build()
 
     def search(self, **kw):
         return vault_embed.search("zebra", vault_path=self.tmp, encode=stub_encode, **kw)
 
-    def test_quoted_replies_are_blanked_line_for_line(self):
-        out = vault_embed.owner_text(self.LOG)
-        self.assertEqual(out.count("\n"), self.LOG.count("\n"))
-        self.assertNotIn("the reply talks", out)
-        self.assertNotIn("In reply to", out)
-        self.assertIn("owner wants the zebra cache per user", out)
-
-    def test_only_the_owners_words_are_indexed_and_lines_still_point_into_the_file(self):
+    def test_what_the_owner_answered_is_on_disk_but_never_a_search_result(self):
         _, meta = vault_embed.load_store(self.tmp)
-        log = [c for c in meta["chunks"] if c["path"].endswith("said/2026-03.md")]
-        self.assertTrue(log)
-        self.assertFalse(any("the reply talks" in c["text"] or "zebra again" in c["text"] for c in log))
-        hit = next(c for c in log if "per user" in c["text"])
-        lines = self.LOG.split("\n")
-        self.assertIn("owner wants the zebra cache per user", lines[hit["line_start"] - 1:hit["line_end"]])
+        self.assertFalse(any("said/replies/" in c["path"] for c in meta["chunks"]))
+        self.assertFalse(any("the reply talks" in c["text"] for c in meta["chunks"]))
+        self.assertTrue(any("per user" in c["text"] for c in meta["chunks"]))
+        self.assertEqual(self.search(k=5, folder="projects/demo/said/replies"), [])
+        self.assertTrue(all("replies" not in h["path"] for h in self.search(k=50)))
 
     def test_the_log_never_takes_a_notes_place(self):
         hits = self.search(k=3, folder="projects/demo")

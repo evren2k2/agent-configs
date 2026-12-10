@@ -34,7 +34,7 @@ Six native MCP tools are registered and pre-approved. You MUST use one before `r
 **Decision tree:**
 - "I need to explore the current project" → `vault_project` first
 - "I'm looking for a note by keyword, exact name, or project ID" → `vault_find` → then `vault_show` on the best hit → then `read_file`
-- "I'm searching by concept/meaning, or want the exact passages discussing X" → `vault_semantic_search` (returns matching paragraphs with file + line range, across all projects; judge hits by the cosine score)
+- "I'm searching by concept/meaning, or want the exact passages discussing X" → `vault_semantic_search` (returns matching paragraphs with file + line range, across all projects; a score says a passage is related, not that it is useful, and passages under the model's floor of 0.65 are withheld, so an empty result means the vault probably holds nothing on it)
 - "I want to see a note's connections" → `vault_links`
 - "I need note body content" → identify it with a vault tool first, then `read_file`
 - "The note is large and I need one part of it" → `vault_semantic_search`, then read the returned line range — this is Tier 2, and it beats both a whole-file read and a subagent summary
