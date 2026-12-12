@@ -296,7 +296,7 @@ class VaultMCPServer:
                             "n": {"type": "integer", "default": 1,
                                   "description": "How many checkpoints, newest last. 0 = all."},
                             "node": {"type": "string",
-                                     "description": "Tree projects: the id of the node (topic) to rebuild instead of the checkpoint's own."},
+                                     "description": "Tree projects: the id of the node (topic) to rebuild instead of the checkpoint's own; several ids separated by commas are rebuilt together, their shared path printed once."},
                             "items": {"type": "string",
                                       "description": "Only these pieces of the owner's record: item numbers and/or message-log times, e.g. '23, 32-34, 2026-12-09 15:44'."},
                             "headers": {"type": "boolean", "default": False,

@@ -13,6 +13,7 @@ that node"). So in tree mode the checkpoint is a CURSOR (which nodes, what was i
 and one read returns everything needed to resume those nodes and nothing else:
 
   1. the path of nodes from the root down to each node asked for;
+  1a. what is settled in the nodes those NEED (below);
   2. the owner's words those nodes cite, and only those. A node cites a legacy record
      item as `ledger 23` (ranges and lists work: `ledger 5, 6, 14–16`) and an entry of
      the message log (bin/said.py) as `said 2026-12-09 15:44:51`;
@@ -22,6 +23,25 @@ and one read returns everything needed to resume those nodes and nothing else:
 Every part is bounded by something other than the age of the project: a node by its
 write-time budget, the path by the depth of the tree, the quotes by what the nodes on
 the path cite, the tail by the time since the last checkpoint.
+
+A second kind of link: `needs`. Open topics form a graph, not only a tree: a leaf often
+rests on what a node in another branch settled, and the path from the root does not pass
+through it (the flop-theory agent, 2026-12-12: "Work on a leaf usually needs what a
+sibling settled"; until then that was a `[[link]]` under "Related", which no tool read,
+and a second call that repeated the root). A node names such nodes in its frontmatter,
+`needs: [id, id]`, and a rebuild prints the `## Settled so far` section of each, once.
+  * The needs of every node on the path count, not only the leaf's: a branch declares
+    once what all its leaves rest on, and a leaf added later cannot forget it.
+  * One step only. What a needed node itself needs is not followed, so the block is
+    bounded by the path and by what its nodes name, and a cycle cannot arise.
+  * Only what is settled there. Its open items, reading list and state belong to that
+    topic's own rebuild (`node="<id>"`).
+  * It takes at most half of the room left after the path (NEEDS_SHARE), the asked
+    node's needs first; one that does not fit is named, not dropped silently. Measured
+    on flop-theory's 36 nodes (2026-12-12): a Settled section is 1,040 characters at the
+    median and 3,486 at most; if every off-path link under "Related" were a need (the
+    upper bound: a median of 3 per node, 6 at most) the block would be 4,800 characters
+    at the median and 8,600 at most, against rebuilds of 10k to 16k and a budget of 40k.
 
 The risk this design carries is filing: a standing statement that no node cites is not in
 any rebuild (it stays in the log, findable by search). `sweep` lists, at the moment a
@@ -37,6 +57,12 @@ TREE_DIR, SAID_DIR = "tree", "said"
 MORE = "… "
 SECOND_LOOK = 12           # lines of "typed before the checkpoint, cited by no node" in a rebuild
 REPLIES = "replies"        # said/replies/YYYY-MM.md: what each message answered (bin/said.py)
+SETTLED = "Settled so far" # the section of a needed node a rebuild prints (see `needs` above)
+NEEDS_SHARE = 2            # needed nodes take at most 1/NEEDS_SHARE of the room left after the path
+NODE_BUDGET = 6_000        # characters in a node file; the same number as hooks/validate-vault-write.sh,
+                           # which only sees the editing tools, so the write and the rebuild check it too
+REVIEW_PAGE = "unconfirmed.md"   # projects/<p>/unconfirmed.md: the lines the owner has not read (see `unconfirmed`)
+_MARK = re.compile(r"[ \t]*\*unconfirmed\b[^*]{0,120}\*")   # *unconfirmed*, *unconfirmed:*, *unconfirmed, the agent's reading:*
 # How much of the answered message a rebuild shows. Not a fixed length: measured on a month
 # of transcripts (2026-12-09), the owner's by-number answers ("1. yes 2. no") referred to a
 # numbered list that began a median 646 characters before the end of the reply; a 400-char
@@ -77,8 +103,11 @@ def load(ctx: Path) -> dict[str, dict]:
             if sep:
                 fm[k.strip()] = v.strip()
         nid = fm.get("id") or f.stem
+        needs = [x.strip(" \t'\"[]") for x in fm.get("needs", "").split(",")]
         nodes[nid] = {"id": nid, "parent": fm.get("parent") or "none", "title": fm.get("title", ""),
-                      "status": fm.get("status", ""), "path": f, "body": text[m.end():].strip()}
+                      "status": fm.get("status", ""), "path": f, "body": text[m.end():].strip(),
+                      "chars": len(text),
+                      "needs": [x for x in dict.fromkeys(needs) if x and x != nid]}
     return nodes
 
 
@@ -97,6 +126,31 @@ def path_to(nodes: dict, nid: str) -> list[str]:
         out.insert(0, nid)
         nid = nodes[nid]["parent"]
     return out
+
+
+def needed(nodes: dict, asked: list[str], order: list[str]) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """What the nodes on the path `order` need that is not itself on the path.
+    -> ([(needed id, [the nodes that need it])], ["x (named by y)" for a need that is no node]).
+    The needs of the nodes asked for come first, then those of their ancestors, nearest
+    first: if room runs out, what is left out is the most general."""
+    by: dict[str, list[str]] = {}
+    bad: list[str] = []
+    for nid in list(asked) + [n for n in reversed(order) if n not in asked]:
+        for x in nodes[nid]["needs"]:
+            if x not in nodes:
+                bad.append(f"{x} (named by {nid})")
+            elif x not in order:
+                by.setdefault(x, []).append(nid)
+    return list(by.items()), bad
+
+
+def section(body: str, name: str) -> str:
+    """The text under the `## <name> …` heading of a node, without the heading; "" if none."""
+    m = re.search(rf"(?m)^## {re.escape(name)}.*\n", body)
+    if not m:
+        return ""
+    nxt = re.search(r"(?m)^## ", body[m.end():])
+    return body[m.end():m.end() + nxt.start() if nxt else len(body)].strip()
 
 
 def menu(nodes: dict, limit: int = 12) -> str:
@@ -180,7 +234,9 @@ _BLOCK_START = re.compile(r"(?m)^(?:\s*(?:[-*]|\d+[.)])\s|\s*$)")
 
 
 def _norm(text: str) -> str:
-    text = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    # The numbered record stores the owner's own quotation marks escaped (\"), so a quoted span
+    # that contained one never matched (the flop-theory agent cut such quotes short, 2026-12-12).
+    text = text.replace('\\"', '"').replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     return re.sub(r"[\s*_`]+", " ", text).strip().lower()
 
 
@@ -219,6 +275,120 @@ def grounding(ctx: Path, nodes: dict, ids: list[str], ledger: dict[int, str]) ->
                     names = ", ".join(f"ledger {x}" if isinstance(x, int) else f"said {x}" for x in texts)
                     unfound.append(f'{nid}: "{piece[:90]}{MORE if len(piece) > 90 else ""}" is not in {names}')
     return quoted, unfound
+
+
+def oversize(nodes: dict, ids: list[str] | None = None) -> list[str]:
+    """Nodes over the budget, as lines. The write validator refuses nothing and only sees the
+    editing tools; a node moved in with the shell or written by a script is caught here."""
+    return [f"{TREE_DIR}/{n['path'].name} is {n['chars']:,} characters; a node's budget is {NODE_BUDGET:,}"
+            for n in (nodes[i] for i in (ids if ids is not None else nodes) if i in nodes) if n["chars"] > NODE_BUDGET]
+
+
+def _blocks(body: str) -> list[tuple[int, int]]:
+    cuts = [m.start() for m in _BLOCK_START.finditer(body)] + [len(body)]
+    return [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1) if body[cuts[i]:cuts[i + 1]].strip()]
+
+
+def unchecked_quotes(ctx: Path, cursor: list[str]) -> list[str]:
+    """Quoted passages given as the owner's, in the cursor's nodes and their ancestors, in a
+    block that cites nothing: nothing can check them. "Given as the owner's" is read from the
+    text, so this is a list to look at, not a list of errors: the block names the owner or the
+    user, or sits under a heading with "words" in it. Any quoted text at all would be noise:
+    measured 2026-12-12 on flop-theory's 36 nodes, 277 quotes stand in blocks without a
+    citation and 40 of them meet this test; on agent-configs 8 and 2, one of the 2 not the
+    owner's. Under agy no message log exists, so a quote with a date and no citation is right there."""
+    nodes = load(ctx)
+    ids: list[str] = []
+    for c in cursor:
+        ids += [i for i in path_to(nodes, c) if i not in ids]
+    out: list[str] = []
+    for nid in ids:
+        body = nodes[nid]["body"]
+        for a, b in _blocks(body):
+            block = body[a:b]
+            if ledger_cites(block) or said_cites(block):
+                continue
+            heads = re.findall(r"(?m)^## (.+)$", body[:a])
+            if not ((heads and re.search(r"words", heads[-1], re.I)) or re.search(r"\b(owner|user)\b", block, re.I)):
+                continue
+            for q in _QUOTED.findall(block):
+                out.append(f'{nid}: "{(q[0] or q[1])[:70]}{MORE if len(q[0] or q[1]) > 70 else ""}"')
+    return out
+
+
+# ------------------------------------------------------------------ what the owner has not read
+# A standing line an agent writes is marked *unconfirmed* until the owner has read it. The
+# owner, 2026-12-12: "the important things are that I read a statement; not that it is an
+# absolute truth/plan"; what they read "must reflect the actual work, because if i am making
+# decisions based on abstracted statements, those statements need to be accurate"; and "If two
+# confirmed statements contradict, the more recent one is the correct one". So the mark carries
+# no precedence: it says only that the owner has not read this wording. A line that changes is
+# marked again, which makes the list below "what changed since the owner last looked": one page
+# of lines, never a file to read through ("i should not have to go read an entire file,
+# repetitively, one by one").
+def unconfirmed(nodes: dict, only: list[str] | None = None) -> list[tuple[str, str]]:
+    """(node id, the marked block) for every block carrying the mark, in tree order."""
+    order: list[str] = []
+
+    def walk(nid: str) -> None:
+        if nid in order:
+            return
+        order.append(nid)
+        for c in sorted(n["id"] for n in nodes.values() if n["parent"] == nid):
+            walk(c)
+    for r in sorted(n["id"] for n in nodes.values() if is_root(n, nodes)):
+        walk(r)
+    out = []
+    for nid in order:
+        if only and nid not in only:
+            continue
+        body = nodes[nid]["body"]
+        out += [(nid, body[a:b].strip()) for a, b in _blocks(body) if _MARK.search(body[a:b])]
+    return out
+
+
+def list_token(rows: list[tuple[str, str]]) -> str:
+    """Names one printed list, so that a confirmation applies to the lines the owner was
+    shown and to no others."""
+    import hashlib
+    return hashlib.sha1("\x00".join(f"{n}\x00{b}" for n, b in rows).encode("utf-8")).hexdigest()[:8]
+
+
+def review_page(label: str, nodes: dict, rows: list[tuple[str, str]], today: str) -> str:
+    """The list as one page: numbered, grouped by node."""
+    head = (f"---\ndate: {today}\ntags: [agent_util, node-tree]\ntype: log\nstatus: active\nproject: {label}\n---\n\n"
+            f"# {label}: lines not yet read by the owner ({len(rows)})\n\n"
+            f"Written by `checkpoint.py unconfirmed`; overwritten each time, never edited. List `{list_token(rows)}`.\n"
+            f"To confirm: tell the agent \"confirmed\", or \"confirmed except 3, 17\"; a line to reword is "
+            f"changed in its node and comes back here.\n")
+    out, last = [head], None
+    for i, (nid, block) in enumerate(rows, 1):
+        if nid != last:
+            out.append(f"\n## [[{nid}]]: {nodes[nid]['title'] or nid}\n")
+            last = nid
+        text = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", _MARK.sub("", block))
+        out.append(f"{i}. " + re.sub(r"\s*\n\s*", " ", text).strip())
+    if not rows:
+        out.append("\nNothing is waiting.")
+    return "\n".join(out) + "\n"
+
+
+def confirm(nodes: dict, rows: list[tuple[str, str]], keep: set[int]) -> int:
+    """Remove the mark from every listed block except the numbers in `keep`. -> how many."""
+    done = 0
+    by_node: dict[str, list[str]] = {}
+    for i, (nid, block) in enumerate(rows, 1):
+        if i not in keep:
+            by_node.setdefault(nid, []).append(block)
+    for nid, blocks in by_node.items():
+        f = nodes[nid]["path"]
+        text = f.read_text(encoding="utf-8")
+        for block in blocks:
+            if block in text:
+                text = text.replace(block, _MARK.sub("", block), 1)
+                done += 1
+        f.write_text(text, encoding="utf-8")
+    return done
 
 
 def answered_part(reply: str) -> tuple[str, bool]:
@@ -294,10 +464,13 @@ def quotes(ctx: Path, ledger: dict[int, str], nums: list[int], stamps: list[str]
 # ------------------------------------------------------------------ the rebuild
 def render(ctx: Path, *, label: str, header: str, state: str, ledger: dict[int, str],
            cursor: list[str], written: str | None, node: str | None, budget: int,
-           prev_written: str | None = None) -> str:
-    """One read that resumes a topic. `node` asks for a topic other than the checkpoint's."""
+           prev_written: str | None = None, written_from_date: bool = False) -> str:
+    """One read that resumes a topic. `node` asks for a topic other than the checkpoint's:
+    one id, or several separated by commas, whose shared path is printed once.
+    `written_from_date`: the checkpoint carries no write time (it predates the tree), and
+    `written` is the start of the day in its header."""
     nodes = load(ctx)
-    asked = [node] if node else (cursor or [root_id(nodes)])
+    asked = ([x.strip() for x in node.split(",") if x.strip()] if node else []) or cursor or [root_id(nodes)]
     unknown = [a for a in asked if a not in nodes]
     asked = [a for a in asked if a in nodes] or [root_id(nodes)]
 
@@ -307,25 +480,47 @@ def render(ctx: Path, *, label: str, header: str, state: str, ledger: dict[int, 
             if nid not in order:
                 order.append(nid)
 
+    needs, bad_needs = needed(nodes, asked, order)
     head = [f"# {label}: rebuild by topic  (checkpoint {header})",
             f"Nodes: {', '.join(asked)}" + ("" if node else "  (the ones the checkpoint was written in)") + ".",
-            "Below, in full: the path from the root to them, the owner's words those nodes cite, "
+            "Below, in full: the path from the root to them, "
+            + ("what is settled in the nodes they need, " if needs else "")
+            + "the owner's words those nodes cite, "
             + ("" if node else "what was in flight, ") + "and what the owner has typed since the "
             "checkpoint. That is the whole rebuild; do not also read the node files or working-context.md.",
             f"Another topic: vault_checkpoint(project=\"{label}\", node=\"<id>\") — ids: {menu(nodes)}."]
     if unknown:
         head.append(f"NOT A NODE: {', '.join(unknown)} (named by the checkpoint or the call).")
+    if bad_needs:
+        head.append(f"NEEDS A NODE THAT DOES NOT EXIST: {', '.join(bad_needs[:8])}; fix the `needs:` line.")
     roots = [n["id"] for n in nodes.values() if is_root(n, nodes)]
     if len(roots) > 1:
         head.append(f"MORE THAN ONE ROOT: {', '.join(roots[:8])}. A node without a `parent:` naming another "
                     f"node is read as a root, and its rebuild lacks the real root's lines; fix its `parent:`.")
     if node and cursor:
         head.append(f"The newest checkpoint was written in: {', '.join(cursor)}; its in-flight state is not shown here.")
+    for o in oversize(nodes, order):
+        head.append(f"OVER BUDGET: {o}. Split it: move a group of its open items into a child node.")
 
     parts = ["\n".join(head)]
     for nid in order:
         n = nodes[nid]
         parts.append(f"{'=' * 8} {TREE_DIR}/{n['path'].name}\n{n['body']}")
+    # What the path's nodes need from other branches: the settled part of each, once.
+    blocks = []
+    for nid, by in needs:
+        n = nodes[nid]
+        text = section(n["body"], SETTLED) or f"(nothing under `## {SETTLED}` in this node yet)"
+        blocks.append(f"{'=' * 8} Needed by {', '.join(by)}: {TREE_DIR}/{n['path'].name}, {n['title'] or nid}\n"
+                      f"(only what is settled there; the whole topic: node=\"{nid}\")\n{text}")
+    used = sum(len(p) + 2 for p in parts) + (len(state) + 60 if state and not node else 0)
+    shown, left = _fit(blocks, (budget - used - 900) // NEEDS_SHARE)
+    parts += shown
+    if left:
+        parts.append(f"{'=' * 8} Needed, and left out for room ({left}): "
+                     + ", ".join(nid for nid, _ in needs[len(shown):])
+                     + ". Each is one call: node=\"<id>\".")
+    need_ids = [nid for nid, _ in needs[:len(shown)]]
     if state and not node:
         parts.append(f"{'=' * 8} In flight when the checkpoint was written\n{state.strip()}")
     # A second look. Whoever wrote the checkpoint was shown the owner's messages since the
@@ -359,9 +554,13 @@ def render(ctx: Path, *, label: str, header: str, state: str, ledger: dict[int, 
     for nid in cite_order:
         nums += [i for i in ledger_cites(nodes[nid]["body"]) if i not in nums]
         stamps += [s for s in said_cites(nodes[nid]["body"]) if s not in stamps]
+    for nid in need_ids:                        # of a needed node, only the section printed
+        text = section(nodes[nid]["body"], SETTLED)
+        nums += [i for i in ledger_cites(text) if i not in nums]
+        stamps += [s for s in said_cites(text) if s not in stamps]
     # A message a node quotes from is not reprinted: the node holds the words and the quote
     # is checked. One cited without a quote is printed.
-    ground, unfound = grounding(ctx, nodes, order, ledger)
+    ground, unfound = grounding(ctx, nodes, order + need_ids, ledger)
     quoted = [f"ledger {n}" for n in nums if n in ground] + [f"said {st}" for st in stamps if st in ground]
     cited, missing = quotes(ctx, ledger, [n for n in nums if n not in ground],
                             [st for st in stamps if st not in ground])
@@ -404,6 +603,9 @@ def render(ctx: Path, *, label: str, header: str, state: str, ledger: dict[int, 
         parts.append(passed_part)
     if written:
         line = f"{'=' * 8} Typed by the owner since the checkpoint ({written}); not yet filed in any node"
+        if written_from_date:
+            line += ("\nThe checkpoint carries no write time (it was written before this project had a tree), so "
+                     "this starts at the beginning of the day in its header and may include messages it already covers.")
         if tail_left:
             line += f"\n{MORE}{tail_left} earlier one(s) did not fit: {SAID_DIR}/{written[:7]}.md from {written}."
         parts.append(line + ("\n" + "\n\n".join(tail_kept) if tail_kept else "\n(nothing)"))
@@ -449,6 +651,15 @@ def unfound_quotes(ctx: Path, cursor: list[str], ledger: dict[int, str]) -> list
     for c in cursor:
         ids += [i for i in path_to(nodes, c) if i not in ids]
     return grounding(ctx, nodes, ids, ledger)[1]
+
+
+def bad_needs(ctx: Path, cursor: list[str]) -> list[str]:
+    """`needs:` entries of the cursor's nodes and their ancestors that name no node."""
+    nodes = load(ctx)
+    order: list[str] = []
+    for c in cursor:
+        order += [i for i in path_to(nodes, c) if i not in order]
+    return needed(nodes, [c for c in cursor if c in nodes], order)[1]
 
 
 def stale(ctx: Path, cursor: list[str], since: str | None) -> list[str]:

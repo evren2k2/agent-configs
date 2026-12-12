@@ -533,11 +533,16 @@ def render_items(ctx: Path, entries: list[str], items: str, budget: int = DEFAUL
     for s_ in stamps:
         rest = rest.replace(s_, " ")
     nums = tree.ledger_cites("ledger " + ", ".join(re.findall(r"\d+(?:\s*(?:to|–|-)\s*\d+)?", re.sub(r"said", " ", rest))))
-    blocks, missing = tree.quotes(ctx, ledger_map(entries[-1]), nums, stamps, whole_reply=True)
-    kept, left = tree._fit(blocks, budget - 400)
+    ledger = ledger_map(entries[-1])
+    blocks, missing = tree.quotes(ctx, ledger, nums, stamps, whole_reply=True)
+    names = [str(n) for n in nums if n in ledger] + [s_ for s_ in stamps if f"said {s_}" not in missing]
+    kept, left = tree._fit(blocks, budget - 700)
     out = "\n\n".join(kept) if kept else "(nothing found)"
     if left:
-        out += f"\n\n… {left} more did not fit in one result: ask for fewer at a time."
+        # First, not last: a caller that reads the items and not the closing line loses them.
+        rest = names[len(kept):]
+        out = (f"INCOMPLETE: {len(kept)} of {len(blocks)} shown; {left} did not fit in one result. Ask again for: "
+               + ", ".join(rest[:60]) + (f", {tree.MORE}{len(rest) - 60} more" if len(rest) > 60 else "") + "\n\n" + out)
     if missing:
         out += "\n\nNot found: " + ", ".join(missing)
     return out
@@ -559,9 +564,15 @@ def render_read(ctx: Path, entries: list[str], n: int, budget: int = DEFAULT_BUD
         import tree
         newest = entries[-1]
         stamps = written_stamps(entries)
+        # No entry has a write time on the first read after a project gets its tree: the
+        # header promised "what the owner has typed since" and the section was silently
+        # absent (flop-theory dry run, 2026-12-12). The day in the header is the best bound.
+        day = None if stamps else re.match(r"\d{4}-\d{2}-\d{2}", entry_header(newest))
         return tree.render(ctx, label=project_of(ctx) or "agent", header=entry_header(newest),
                            state=without_intent(newest), ledger=ledger_map(newest),
-                           cursor=entry_cursor(newest), written=stamps[-1] if stamps else None,
+                           cursor=entry_cursor(newest),
+                           written=stamps[-1] if stamps else (f"{day.group(0)} 00:00:00" if day else None),
+                           written_from_date=bool(day),
                            prev_written=stamps[-2] if len(stamps) > 1 else None,
                            node=node, budget=budget or DEFAULT_BUDGET)
     picked = list(entries[-n:] if n > 0 else entries)
@@ -927,6 +938,20 @@ def cmd_write(args) -> int:
             print(f"MORE THAN ONE ROOT in the tree: {', '.join(roots[:8])}. A node without a `parent:` that "
                   f"names another node is read as a root and rebuilt without the real root's lines; "
                   f"give each of these its parent.")
+        for o in tree.oversize(nodes)[:8]:
+            print(f"OVER BUDGET: {o}. Split it: move a group of its open items into a child node "
+                  f"(`parent:` set to it) and leave one line pointing at the child.")
+        loose_q = tree.unchecked_quotes(ctx, cursor)
+        if loose_q:
+            print(f"{len(loose_q)} quoted passage(s) given as the owner's stand in a block that cites nothing, so "
+                  f"nothing checked them; add the citation (`said <time>` or `ledger <n>`) where there is one:")
+            for q in loose_q[:5]:
+                print(f"  {q}")
+            if len(loose_q) > 5:
+                print(f"  {tree.MORE}{len(loose_q) - 5} more")
+        for b in tree.bad_needs(ctx, cursor)[:8]:
+            print(f"NEEDS A NODE THAT DOES NOT EXIST: {b}. `needs:` takes node ids (file names without "
+                  f".md); a rebuild prints what is settled in each, so a wrong id is context that never arrives.")
         for u in tree.unfound_quotes(ctx, cursor, ledger_map(entries[-1]))[:8]:
             print(f"QUOTE NOT FOUND in what it is cited from: {u}. In a node line that cites the owner, "
                   f"double quotation marks are for words the cited source contains; fix the quote or the citation.")
@@ -1103,6 +1128,54 @@ def cmd_trial(args) -> int:
     return 0
 
 
+def cmd_unconfirmed(args) -> int:
+    """The standing lines the owner has not read, as one numbered list (tree projects)."""
+    import tree
+    ctx = context_path(vault_root(), args.project)
+    nodes = tree.load(ctx)
+    if not nodes:
+        print(f"checkpoint: {args.project or 'agent'} has no node tree", file=sys.stderr)
+        return 1
+    only = [x.strip() for x in (args.node or "").split(",") if x.strip()] or None
+    rows = tree.unconfirmed(nodes, only)
+    page = tree.review_page(project_of(ctx) or "agent", nodes, rows, date.today().isoformat())
+    if args.page:
+        out = ctx.parent / tree.REVIEW_PAGE
+        _atomic_write_text(out, page)
+        print(f"{len(rows)} unconfirmed line(s), list {tree.list_token(rows)}: {out}")
+    else:
+        print(page.split("---\n", 2)[2].lstrip())
+    return 0
+
+
+def cmd_confirm(args) -> int:
+    """Clear the mark on the lines of one printed list, on the owner's word."""
+    import tree
+    ctx = context_path(vault_root(), args.project)
+    nodes = tree.load(ctx)
+    only = [x.strip() for x in (args.node or "").split(",") if x.strip()] or None
+    rows = tree.unconfirmed(nodes, only)
+    if tree.list_token(rows) != args.list:
+        print(f"confirm: NOTHING changed. The unconfirmed lines are not the ones of list {args.list} "
+              f"(now {tree.list_token(rows)}, {len(rows)} line(s)): a node was edited since it was printed. "
+              f"Print the list again and show it to the owner; only lines they were shown are confirmed.",
+              file=sys.stderr)
+        return 2
+    keep = {int(x) for x in re.findall(r"\d+", args.except_ or "")}
+    bad = sorted(k for k in keep if not 1 <= k <= len(rows))
+    if bad:
+        print(f"confirm: NOTHING changed. Not in the list of {len(rows)}: {', '.join(map(str, bad))}.", file=sys.stderr)
+        return 2
+    done = tree.confirm(nodes, rows, keep)
+    print(f"confirmed {done} line(s)" + (f"; {len(keep)} left marked" if keep else ""))
+    page = ctx.parent / tree.REVIEW_PAGE
+    if page.exists():
+        nodes = tree.load(ctx)
+        _atomic_write_text(page, tree.review_page(project_of(ctx) or "agent", nodes, tree.unconfirmed(nodes),
+                                                  date.today().isoformat()))
+    return 0
+
+
 def cmd_repair(args) -> int:
     """Fix a working-context edited by hand: separators, dropped ledger, timeline, trim.
 
@@ -1160,7 +1233,8 @@ def main() -> int:
                    help="print the newest checkpoint's full legacy User Intent ledger only")
     r.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
                    help=f"chars; an oversized legacy ledger is cut to fit (default {DEFAULT_BUDGET}, 0 = no cut)")
-    r.add_argument("--node", help="tree mode: rebuild this topic instead of the checkpoint's")
+    r.add_argument("--node", help="tree mode: rebuild this topic instead of the checkpoint's "
+                                  "(several ids separated by commas share one path)")
     r.add_argument("--items", help="named pieces of the record only, e.g. '23, 32-34, 2026-12-09 15:44'")
     r.set_defaults(fn=cmd_read)
 
@@ -1190,6 +1264,19 @@ def main() -> int:
     tr = sub.add_parser("trial", help="tree trial: totals of filing, untouched nodes and misses")
     tr.add_argument("--project")
     tr.set_defaults(fn=cmd_trial)
+
+    un = sub.add_parser("unconfirmed", help="tree: the standing lines the owner has not read, as one numbered list")
+    un.add_argument("--project")
+    un.add_argument("--node", help="only these nodes (comma-separated)")
+    un.add_argument("--page", action="store_true", help="write the list to projects/<p>/unconfirmed.md for reading in Obsidian")
+    un.set_defaults(fn=cmd_unconfirmed)
+
+    cf = sub.add_parser("confirm", help="tree: clear the mark on the lines of one printed list, on the owner's word")
+    cf.add_argument("--project")
+    cf.add_argument("--node", help="the same --node the list was printed with")
+    cf.add_argument("--list", required=True, help="the list id `unconfirmed` printed")
+    cf.add_argument("--except", dest="except_", help="numbers of the list to leave marked, e.g. '3, 17'")
+    cf.set_defaults(fn=cmd_confirm)
 
     t = sub.add_parser("timeline", help="snapshot a written file's last entry")
     t.add_argument("--file", required=True)

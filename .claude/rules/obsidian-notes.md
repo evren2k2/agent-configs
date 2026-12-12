@@ -152,10 +152,11 @@ A project may keep its open work as a tree of node notes in `projects/<p>/tree/`
 - a node names its `parent:` and lists its children: the ban on hub files and "link to concepts, not parents" do not apply to it, nor does the 1-3 link guideline;
 - a node is small: its limit is 6,000 characters (the write validator reports it), not the 200-400 line target, and over the limit it splits into a child node;
 - a node's `## State` section is overwritten, not appended to;
+- a node's `status:` may also be `parked`: set aside on the user's word, neither open work nor done;
 - the nodes of one tree may share a name prefix (`cache-design.md`, `cache-expiry.md`); that is not a prefix standing in for a folder;
 - a line recording what the user decided may be written without asking first, when it quotes their words, cites where they are from and is marked *unconfirmed*. This is the one exception to the Direction class in the Write Policy.
 
-Three folders are written only by scripts, never by hand, and are exempt from the frontmatter schema, the wikilink requirement and the size limits: `projects/<p>/said/` (what the user typed, `bin/said.py`), `projects/<p>/said/replies/` (the message each one answered) and `projects/<p>/timeline/` (checkpoint digests, `bin/checkpoint.py`).
+Three folders are written only by scripts, never by hand, and are exempt from the frontmatter schema, the wikilink requirement and the size limits: `projects/<p>/said/` (what the user typed, `bin/said.py`), `projects/<p>/said/replies/` (the message each one answered) and `projects/<p>/timeline/` (checkpoint digests, `bin/checkpoint.py`). One file is likewise written only by a script and overwritten each time: `projects/<p>/unconfirmed.md` (the standing lines the user has not read yet, `checkpoint.py unconfirmed --page`).
 
 ## Session Log (retired)
 Do not append to a session log. `agent/session-log.md` was written at the end of sessions until 2026-12-09 and was almost never read back (47 appends, no reads, in a month of transcripts); it is kept as a record and can be searched. What a session learned goes where it will be found: a fact about a system in a project note (`implementation/`), the state of a topic and what was ruled out in its tree node or the checkpoint.

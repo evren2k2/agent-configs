@@ -120,7 +120,8 @@ nothing until someone returns to it.
 id: cache-expiry            # the file name without .md
 title: Cache expiry: how long an entry may live
 parent: cache-design        # the id of the node above; only the root has `parent: none`
-status: active              # active | backlog | completed
+status: active              # active | backlog | parked | completed (parked: set aside on the user's word)
+needs: [rollout, auth-tokens]   # optional: nodes in OTHER branches whose settled part this topic rests on
 date: YYYY-MM-DD
 tags: [<project>, node-tree]
 type: concept
@@ -132,6 +133,17 @@ with the sections `## Question`, `## Why it matters`, `## Settled so far`, `## O
 `## Read to resume`, `## Ruled out`, `## State`. A parent names each child in a line. A node
 whose `parent:` does not name another node is read as a second root and rebuilt without the
 real root's lines; the write reports it.
+
+**`needs:` is how a topic gets what another branch settled.** A rebuild is the path from the
+root, so a result settled in a sibling or in another branch is not in it. Name that node in
+`needs:` and every rebuild of this topic prints its `## Settled so far` section, once (not
+its open items or state: `node="<id>"` rebuilds that topic). A need named by a branch node
+holds for every node under it, so put it at the highest node whose whole subtree rests on
+it. Needs are one step: what a needed node itself needs is not followed. So name the node
+that HOLDS the result (a branch whose results live in its children has nothing settled to
+print, and the rebuild says so), and write a settled line so that it stands on its own, not
+as "as above, but". Use it for a real dependency, not for "related"; a need that names no
+node is reported by the read and the write.
 
 **Before you write the checkpoint**, put things where the next rebuild of the topic finds them:
 
@@ -147,11 +159,18 @@ real root's lines; the write reports it.
    the user, double quotation marks are for words the cited source contains: the rebuild and
    the checkpoint write check each quote and report one that is not there. A message you
    quote from is not reprinted in a rebuild, because the node holds the words; one you cite
-   without quoting is printed whole, so quote. Mark the line *unconfirmed* until the user
-   has read it back; this is the one kind of decision written down without asking first.
+   without quoting is printed whole, so quote. Where the words you quote contain the user's
+   own quotation marks, put the whole quote in curly ones (“the "cells" wording is fine”).
+   Mark the line *unconfirmed* until the user has read it (below); this is the one kind of
+   decision written down without asking first.
    Under agy no message log is written: quote the words and give the date, with no citation.
 3. **Something that fits no node** gets a new node under the right parent, or a line in the
    root if it holds for every topic.
+   The root has the budget of any node and is printed in every rebuild. When it fills it
+   splits like any node: move a group of the project-wide statements into a child (under
+   `## Settled so far` there, which is what a need prints), keep one line in the root that
+   states the rule itself, not only its topic, and name the child in `needs:` of each branch
+   that rests on the detail.
 
 Then write, naming the node or nodes:
 
@@ -180,12 +199,27 @@ can still do after the write, since a rebuild reads the nodes as they are then; 
 go-ahead or a question needs nothing.
 
 **Reading.** `vault_checkpoint(project=…)` returns the whole rebuild for the nodes the
-checkpoint names: each node on the path from the root, the user's words those nodes cite
-without quoting, what was in flight, the messages the last writer left unfiled (a line each,
+checkpoint names: each node on the path from the root, what is settled in the nodes they
+`needs:`, the user's words those nodes cite without quoting, what was in flight, the messages the last writer left unfiled (a line each,
 for a second look) and what the user typed since. Do not also read the node files, and there
 is no Rebuild List to follow. To pick up a different topic,
-`vault_checkpoint(project=…, node="<id>")`; to see one cited piece whole, with the message
+`vault_checkpoint(project=…, node="<id>")` (several ids separated by commas are rebuilt
+together, the path they share printed once); to see one cited piece whole, with the message
 it answered, `items="23, 2026-03-04 14:21"`.
+
+**What the user has not read.** The mark says one thing: the user has not read this wording.
+It gives a line no less weight and its absence no more. Of two statements that contradict, the
+one from the later source is the correct one, whether or not either was confirmed. The user
+decides from these lines, so a line must say what is true of the work now:
+- a newer statement of theirs contradicts a line: replace the line (do not add a second one),
+  quote and cite the new message, say what it replaces, and mark it *unconfirmed*;
+- the work has moved away from what a line says, confirmed or not: rewrite it and mark it again.
+So the unconfirmed lines are exactly what changed since the user last looked, and they read
+those, never the files: `python3 ~/.agent-configs/bin/checkpoint.py unconfirmed --project <p>`
+prints them as one numbered list (`--page` writes it to `projects/<p>/unconfirmed.md` for
+reading in Obsidian when it is long). Show it; on their word, `checkpoint.py confirm --project
+<p> --list <id> [--except "3, 17"]` clears the marks. It refuses if a line changed since the
+list was printed. Never remove a mark by hand, and never confirm a list they were not shown.
 
 **When a rebuild lacked something** the user had to tell you again, file it in its node and
 record the miss, so that whether this way of working holds up is counted and not guessed:

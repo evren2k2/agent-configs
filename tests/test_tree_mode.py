@@ -373,6 +373,209 @@ class SecondLookAndTrial(TreeCase):
         self.assertIn("- cache: the expiry rule", rep)
 
 
+def needing(nid, parent, needs, body):
+    return node(nid, parent, body).replace("status: active\n", f"status: active\nneeds: {needs}\n", 1)
+
+
+class TreeNeeds(TreeCase):
+    """A topic often rests on what a node in another branch settled, and the path from the root
+    does not pass through it (the flop-theory agent, 2026-12-12: "Work on a leaf usually needs
+    what a sibling settled"). `needs:` names such nodes; the rebuild prints what is settled there."""
+
+    ROLLOUT = ("## Question\nROLLOUT-QUESTION\n\n## Settled so far (in stages)\n- ROLLOUT-SETTLED staged "
+               '"ITEM-9 said" (ledger 9); also ledger 7.\n\n## Open\n1. ROLLOUT-OPEN\n\n## State\nROLLOUT-STATE\n')
+
+    def setUp(self):
+        super().setUp()
+        t = self.proj / "tree"
+        (t / "rollout.md").write_text(needing("rollout", "root", "[cache]", self.ROLLOUT))
+        (t / "cache-expiry.md").write_text(needing("cache-expiry", "cache", "[rollout, cache, cache-expiry]",
+                                                   "EXPIRY-BODY open: how long (ledger 8)."))
+        self.write("cache-expiry")
+
+    def test_what_a_needed_node_settled_is_printed_and_the_rest_of_it_is_not(self):
+        out = self.read()
+        self.assertIn("Needed by cache-expiry: tree/rollout.md", out)
+        self.assertIn("ROLLOUT-SETTLED", out)
+        for other in ("ROLLOUT-QUESTION", "ROLLOUT-OPEN", "ROLLOUT-STATE"):
+            self.assertNotIn(other, out)
+        self.assertIn("what is settled in the nodes they need", out)
+        self.assertLess(out.index("EXPIRY-BODY"), out.index("ROLLOUT-SETTLED"))
+        self.assertLess(out.index("ROLLOUT-SETTLED"), out.index("INFLIGHT-GOAL"))
+
+    def test_a_node_on_the_path_or_itself_is_not_printed_twice_and_needs_are_one_step(self):
+        out = self.read()
+        self.assertEqual(out.count("CACHE-BODY"), 1)             # cache is an ancestor, already there
+        self.assertEqual(out.count("EXPIRY-BODY"), 1)
+        self.assertEqual(out.count("Needed by"), 1)              # rollout needs cache: not followed
+        self.assertIn("Needed by rollout: tree/cache.md", self.read("--node", "rollout"))   # off ITS path: shown there
+
+    def test_a_branch_declares_a_need_once_for_all_its_leaves(self):
+        t = self.proj / "tree"
+        (t / "cache-expiry.md").write_text(node("cache-expiry", "cache", "EXPIRY-BODY"))
+        (t / "cache.md").write_text(needing("cache", "root", "rollout", "CACHE-BODY"))
+        out = self.read()
+        self.assertIn("Needed by cache: tree/rollout.md", out)
+        self.assertIn("ROLLOUT-SETTLED", out)
+
+    def test_the_words_a_needed_section_cites_are_checked_and_printed_like_any_other(self):
+        out = self.read()
+        self.assertIn("ITEM-7 said", out)                        # cited without a quote: printed
+        self.assertNotIn('9. [01-09]', out)                      # quoted in the section: checked, not reprinted
+        self.assertIn("ledger 9", out.split("Quoted in the nodes above")[1].split("\n")[0])
+
+    def test_a_need_that_names_no_node_is_reported_in_the_read_and_at_the_write(self):
+        (self.proj / "tree/cache-expiry.md").write_text(needing("cache-expiry", "cache", "rolout", "EXPIRY-BODY"))
+        self.assertIn("NEEDS A NODE THAT DOES NOT EXIST: rolout (named by cache-expiry)", self.read())
+        self.assertIn("NEEDS A NODE THAT DOES NOT EXIST: rolout (named by cache-expiry)", self.write("cache-expiry").stdout)
+
+    def test_a_needed_node_with_nothing_settled_says_so(self):
+        (self.proj / "tree/rollout.md").write_text(node("rollout", "root", "## Open\n1. ROLLOUT-OPEN\n"))
+        out = self.read()
+        self.assertIn("nothing under `## Settled so far`", out)
+        self.assertNotIn("ROLLOUT-OPEN", out)
+
+    def test_needed_nodes_that_do_not_fit_are_named_and_the_path_is_still_whole(self):
+        t = self.proj / "tree"
+        for i in range(4):
+            (t / f"big{i}.md").write_text(node(f"big{i}", "root", f"## Settled so far\nBIG{i} " + "w" * 1500 + "\n"))
+        (t / "cache-expiry.md").write_text(needing("cache-expiry", "cache", "[big0, big1, big2, big3]", "EXPIRY-BODY"))
+        out = self.read("--budget", "6000")
+        self.assertLessEqual(len(out), 6000)
+        self.assertIn("BIG0", out)
+        self.assertNotIn("BIG3", out)
+        self.assertRegex(out, r"Needed, and left out for room \(\d\): .*big3")
+        for whole in ("ROOT-BODY", "CACHE-BODY", "EXPIRY-BODY"):
+            self.assertIn(whole, out)
+
+    def test_a_project_that_names_no_needs_reads_as_before(self):
+        t = self.proj / "tree"
+        (t / "cache-expiry.md").write_text(node("cache-expiry", "cache", "EXPIRY-BODY"))
+        (t / "rollout.md").write_text(node("rollout", "root", self.ROLLOUT))
+        out = self.read()
+        self.assertNotIn("Needed", out)
+        self.assertNotIn("the nodes they need", out)
+
+
+class FrictionFromTheFirstMigration(TreeCase):
+    """What the flop-theory agent met when it moved a project onto a tree (2026-12-12)."""
+
+    def test_a_quote_that_runs_across_the_owners_own_quotation_marks_is_found(self):
+        (self.proj / "tree/root.md").write_text(node("root", "none", 'Wording: “the "cells" wording is fine for now” (ledger 1).'))
+        self.cli("write", "--project", "demo", "--no-timeline", "--node", "root",
+                 stdin='### User Intent\n1. [01-01] *"i think the \\"cells\\" wording is fine for now, keep it"*\n\n### Current Goal\ng\n')
+        out = self.read()
+        self.assertNotIn("QUOTE NOT FOUND", out)
+        self.assertIn("so not repeated here (1): ledger 1", out)
+
+    def test_the_first_read_after_a_project_gets_its_tree_still_shows_what_was_typed_since(self):
+        away = self.proj / "tree-away"
+        (self.proj / "tree").rename(away)                        # the checkpoint predates the tree: no write time
+        self.cli("write", "--project", "demo", "--no-timeline", stdin=self.LEDGER + "### Current Goal\ng\n")
+        away.rename(self.proj / "tree")
+        self.assertIsNone(cp.entry_written(cp.split_document(self.ctx.read_text())[1][-1]))
+        out = self.read()
+        self.assertIn("FUTURE-TAIL", out)
+        self.assertIn("carries no write time", out)
+
+    def test_named_items_that_do_not_fit_are_said_first_and_named(self):
+        long_ledger = "### User Intent\n" + "\n".join(f'{i}. [01-01] "ITEM-{i} ' + "w" * 900 + '"' for i in range(1, 10)) + "\n\n"
+        self.cli("write", "--project", "demo", "--no-timeline", "--node", "root", stdin=long_ledger + "### Current Goal\ng\n")
+        out = self.read("--items", "1-9", "--budget", "4000")
+        self.assertLessEqual(len(out), 4000)
+        self.assertRegex(out, r"\AINCOMPLETE: 3 of 9 shown; 6 did not fit in one result\. Ask again for: 4, 5, 6, 7, 8, 9\n")
+        self.assertFalse(self.read("--items", "1-2", "--budget", "4000").startswith("INCOMPLETE"))
+
+    def test_a_node_over_its_budget_is_reported_however_it_was_written(self):
+        t = self.proj / "tree"
+        (t / "cache.md").write_text(node("cache", "root", "CACHE-BODY " + "w" * 6100))        # no editing tool involved
+        (t / "rollout.md").write_text(node("rollout", "root", "ROLLOUT-BODY " + "w" * 6100))
+        w = self.write("cache-expiry").stdout
+        self.assertIn("OVER BUDGET: tree/cache.md is 6,", w)
+        self.assertIn("OVER BUDGET: tree/rollout.md is 6,", w)       # the write looks at every node
+        r = self.read()
+        self.assertIn("OVER BUDGET: tree/cache.md", r)
+        self.assertNotIn("tree/rollout.md is", r)                    # the read only at the path it prints
+        hook = (REPO / "hooks/validate-vault-write.sh").read_text()
+        self.assertIn(f'-gt {tree.NODE_BUDGET}', hook, "the hook and the script must hold the same budget")
+
+    def test_words_given_as_the_owners_with_no_citation_are_listed_at_the_write(self):
+        (self.proj / "tree/cache.md").write_text(node("cache", "root",
+            'The owner wants it "fast enough for daily use".\n\nThe log says "file not found at all".\n\n'
+            'Per user: "OLD-CITED per user, always" (said 2000-01-01 09:00:00).'))
+        w = self.write("cache").stdout
+        self.assertIn("1 quoted passage(s) given as the owner's stand in a block that cites nothing", w)
+        self.assertIn('cache: "fast enough for daily use"', w)
+        self.assertNotIn("file not found at all", w)
+
+    def test_several_topics_in_one_read_share_the_path(self):
+        self.write("cache")
+        out = self.read("--node", "cache-expiry, rollout")
+        self.assertIn("Nodes: cache-expiry, rollout.", out)
+        for once in ("ROOT-BODY", "CACHE-BODY", "EXPIRY-BODY", "ROLLOUT-BODY"):
+            self.assertEqual(out.count(once), 1, once)
+
+
+class WhatTheOwnerHasNotRead(TreeCase):
+    """The owner, 2026-12-12: "the important things are that I read a statement"; and "i should
+    not have to go read an entire file, repetitively, one by one". One list, confirmed in bulk,
+    and only the lines that were shown."""
+
+    def setUp(self):
+        super().setUp()
+        t = self.proj / "tree"
+        (t / "cache.md").write_text(node("cache", "root",
+            "## Settled so far\n- Per user: \"OLD-CITED per user, always\" (said 2000-01-01 09:00:00). *unconfirmed*\n"
+            "- READ-ALREADY shared plans too.\n- *unconfirmed, the agent's reading:* SECOND-LINE expiry is a day.\n"))
+        (t / "rollout.md").write_text(node("rollout", "root", "- THIRD-LINE staged by region. *unconfirmed*\n"))
+
+    def listing(self, *extra):
+        import re
+        out = self.cli("unconfirmed", "--project", "demo", *extra).stdout
+        return out, re.search(r"List `([0-9a-f]{8})`", out).group(1)
+
+    def test_one_numbered_list_grouped_by_node_and_nothing_else_of_the_nodes(self):
+        out, _ = self.listing()
+        self.assertIn("lines not yet read by the owner (3)", out)
+        self.assertRegex(out, r"## \[\[cache\]\].*\n\n1\. Per user: .*\n2\. SECOND-LINE expiry is a day\.\n\n## \[\[rollout\]\].*\n\n3\. THIRD-LINE")
+        self.assertNotIn("READ-ALREADY", out)
+        self.assertNotIn("unconfirmed*", out)
+
+    def test_confirming_clears_the_listed_marks_except_the_ones_held_back(self):
+        _, tok = self.listing()
+        p = self.cli("confirm", "--project", "demo", "--list", tok, "--except", "2")
+        self.assertIn("confirmed 2 line(s); 1 left marked", p.stdout)
+        cache = (self.proj / "tree/cache.md").read_text()
+        self.assertIn('always" (said 2000-01-01 09:00:00).\n', cache)
+        self.assertIn("*unconfirmed, the agent's reading:* SECOND-LINE", cache)
+        self.assertIn("READ-ALREADY", cache)
+        self.assertNotIn("unconfirmed", (self.proj / "tree/rollout.md").read_text())
+        self.assertIn("(1)", self.listing()[0])
+
+    def test_a_line_that_changed_after_the_list_was_printed_is_not_confirmed(self):
+        _, tok = self.listing()
+        f = self.proj / "tree/rollout.md"
+        f.write_text(f.read_text().replace("by region", "by customer"))
+        p = self.cli("confirm", "--project", "demo", "--list", tok)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("NOTHING changed", p.stderr)
+        self.assertIn("*unconfirmed*", f.read_text())
+        self.assertIn("*unconfirmed*", (self.proj / "tree/cache.md").read_text())
+
+    def test_the_page_is_a_vault_note_and_follows_the_confirmation(self):
+        p = self.cli("unconfirmed", "--project", "demo", "--page")
+        page = self.proj / "unconfirmed.md"
+        self.assertIn(str(page), p.stdout)
+        text = page.read_text()
+        self.assertTrue(text.startswith("---\ndate: "))
+        self.assertIn("tags: [agent_util, node-tree]", text)
+        self.assertIn("[[cache]]", text)
+        import re
+        self.cli("confirm", "--project", "demo", "--list", re.search(r"list ([0-9a-f]{8})", p.stdout).group(1))
+        self.assertIn("Nothing is waiting.", page.read_text())
+        self.assertEqual(set(tree.load(self.ctx)), {"root", "cache", "cache-expiry", "rollout"})   # the page is not a node
+
+
 class TreeGuards(TreeCase):
     def test_a_project_with_an_intent_note_stays_out_of_tree_mode(self):
         """Delta mode (approve, then append to intent.md) and tree mode (record unconfirmed in a
